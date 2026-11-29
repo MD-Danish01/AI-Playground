@@ -1,5 +1,32 @@
 import mongoose from "mongoose";
 
+const WorkStepSchema = new mongoose.Schema(
+  {
+    id: {
+      type: String,
+      required: true,
+    },
+    label: {
+      type: String,
+      required: true,
+    },
+    detail: {
+      type: String,
+      default: "",
+    },
+    status: {
+      type: String,
+      enum: ["running", "done", "error"],
+      default: "done",
+    },
+    durationMs: {
+      type: Number,
+      default: 0,
+    },
+  },
+  { _id: false },
+);
+
 const ChatSchema = new mongoose.Schema(
   {
     userId: {
@@ -29,6 +56,14 @@ const ChatSchema = new mongoose.Schema(
         content: {
           type: String,
           required: true,
+        },
+        workDurationMs: {
+          type: Number,
+          default: 0,
+        },
+        workSteps: {
+          type: [WorkStepSchema],
+          default: [],
         },
         createdAt: {
           type: Date,

@@ -4,9 +4,11 @@ import { Chat } from "@/models/chat.schema";
 import connectDB from "@/lib/connectdb";
 import {
   chatAgent,
+  createThinkTagFilter,
   extractTokenUsage,
   finalizeAssistantOutput,
   isRateLimitOrQuotaError,
+  runAgentStreamWithFallback,
   runAgentWithFallback,
   summarizerAgent,
   wasTruncatedByLength,
@@ -16,6 +18,9 @@ import {
   compactOverflowIfNeeded,
   truncateMiddle,
 } from "@/lib/chatContext";
+
+export const maxDuration = 300;
+export const dynamic = "force-dynamic";
 
 const aiRequestSchema = z.object({
   chatId: z.string().trim().min(1, "chatId is required"),
@@ -35,6 +40,40 @@ async function summarizeOverflow(existingSummary, overflowMessages) {
 
   const result = await runAgentWithFallback(summarizerAgent, prompt);
   return result.finalOutput;
+}
+
+function stripThinkTags(text) {
+  return String(text ?? "")
+    .replace(/<think>[\s\S]*?<\/think>/g, "")
+    .trim();
+}
+
+function formatToolStepLabel(toolName) {
+  const normalized = String(toolName || "").toLowerCase();
+  if (normalized.includes("search") || normalized.includes("web")) {
+    return "Web search";
+  }
+  if (!toolName) return "Running tool";
+  return `Using ${toolName}`;
+}
+
+function hasFormattingMarkers(text) {
+  return (
+    text.includes("```") ||
+    /(^|\n)#{1,6}\s/.test(text) ||
+    /(^|\n)[-*]\s/.test(text) ||
+    /(^|\n)\d+\.\s/.test(text) ||
+    /(^|\n)\|.*\|/.test(text)
+  );
+}
+
+function isAbortError(error) {
+  return (
+    error?.name === "AbortError" ||
+    String(error?.message || "")
+      .toLowerCase()
+      .includes("aborted")
+  );
 }
 
 export async function POST(request) {
@@ -66,48 +105,361 @@ export async function POST(request) {
       );
     }
 
-    const inputThread = buildTokenEfficientThread(DbChat, userContent);
+    const encoder = new TextEncoder();
+    const abortController = new AbortController();
 
-    const result = await runAgentWithFallback(chatAgent, inputThread);
+    const handleRequestAbort = () => {
+      abortController.abort();
+    };
+    request.signal?.addEventListener("abort", handleRequestAbort);
 
-    if (!result.finalOutput) {
-      throw new Error("No response content received from agent");
-    }
+    const stream = new ReadableStream({
+      async start(controller) {
+        let streamClosed = false;
+        const runStartedAt = Date.now();
+        const steps = [];
 
-    const truncated = wasTruncatedByLength(result);
-    const assistantMessage = finalizeAssistantOutput(
-      result.finalOutput,
-      truncated,
-    );
-    const usage = extractTokenUsage(result);
+        const sendEvent = (event, payload) => {
+          if (streamClosed || abortController.signal.aborted) return;
+          try {
+            const chunk = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+            controller.enqueue(encoder.encode(chunk));
+          } catch {
+            streamClosed = true;
+          }
+        };
 
-    DbChat.messages.push({
-      role: "user",
-      content: userContent,
-    });
+        const closeStream = () => {
+          if (streamClosed) return;
+          streamClosed = true;
+          try {
+            controller.close();
+          } catch {
+            // Stream already closed by consumer
+          }
+        };
 
-    DbChat.messages.push({
-      role: "assistant",
-      content: assistantMessage,
-    });
+        const findStep = (id) => steps.find((step) => step.id === id);
 
-    // Only run background summarization if enough OTPM headroom remains this minute.
-    if (usage.outputTokens <= 750) {
-      await compactOverflowIfNeeded(DbChat, summarizeOverflow);
-    }
+        const startStep = (id, label, detail = "") => {
+          const existing = findStep(id);
+          if (existing) {
+            if (existing.status !== "running") {
+              existing.status = "running";
+              existing.startedAt = Date.now();
+            }
+            if (detail && detail !== existing.detail) {
+              existing.detail = detail;
+              sendEvent("step:update", { id, detail });
+            }
+            return existing;
+          }
 
-    await DbChat.save();
+          const step = {
+            id,
+            label,
+            detail,
+            status: "running",
+            startedAt: Date.now(),
+            durationMs: 0,
+          };
+          steps.push(step);
+          sendEvent("step:start", { id, label, detail });
+          return step;
+        };
 
-    return NextResponse.json(
-      {
-        role: "assistant",
-        content: assistantMessage,
-        chatId,
-        truncated,
-        usage,
+        const updateStep = (id, detail) => {
+          const step = findStep(id);
+          if (!step || step.detail === detail) return;
+          step.detail = detail;
+          sendEvent("step:update", { id, detail });
+        };
+
+        const completeStep = (id, detail) => {
+          const step = findStep(id);
+          if (!step || step.status === "done") return;
+          step.status = "done";
+          step.durationMs = Math.max(50, Date.now() - step.startedAt);
+          if (typeof detail === "string") {
+            step.detail = detail;
+          }
+          sendEvent("step:done", {
+            id,
+            durationMs: step.durationMs,
+            detail: step.detail,
+          });
+        };
+
+        const completeActiveSteps = () => {
+          for (const step of steps) {
+            if (step.status === "running") {
+              completeStep(step.id);
+            }
+          }
+        };
+
+        const serializeSteps = () =>
+          steps.map(({ id, label, detail, status, durationMs }) => ({
+            id,
+            label,
+            detail,
+            status,
+            durationMs,
+          }));
+
+        let rawVisibleText = "";
+        const thinkFilter = createThinkTagFilter();
+
+        try {
+          // 1. Context preparation
+          startStep(
+            "context",
+            "Reading context",
+            DbChat.contextSummary
+              ? "Loading summary and recent messages"
+              : "Loading recent messages",
+          );
+          const inputThread = buildTokenEfficientThread(DbChat, userContent);
+          completeStep(
+            "context",
+            DbChat.contextSummary
+              ? "Loaded conversation summary and recent turns"
+              : "Loaded recent conversation turns",
+          );
+
+          if (abortController.signal.aborted) {
+            closeStream();
+            return;
+          }
+
+          // 2. Start streaming model response
+          startStep("thinking", "Thinking", "Analyzing your request");
+          const streamedResult = await runAgentStreamWithFallback(
+            chatAgent,
+            inputThread,
+            { signal: abortController.signal },
+          );
+
+          let startedVisibleOutput = false;
+          let startedFormatting = false;
+          let toolCounter = 0;
+          let activeToolStepId = null;
+
+          const handleVisibleDelta = (visibleText) => {
+            if (!visibleText) return;
+
+            if (!startedVisibleOutput) {
+              startedVisibleOutput = true;
+              completeStep("thinking");
+              startStep(
+                "structuring",
+                "Structuring response",
+                "Organizing the answer",
+              );
+            }
+
+            rawVisibleText += visibleText;
+            sendEvent("token:delta", { text: visibleText });
+
+            if (
+              !startedFormatting &&
+              rawVisibleText.length >= 90 &&
+              hasFormattingMarkers(rawVisibleText)
+            ) {
+              startedFormatting = true;
+              completeStep("structuring");
+              startStep(
+                "formatting",
+                "Formatting response",
+                "Polishing layout and code blocks",
+              );
+            }
+          };
+
+          for await (const event of streamedResult) {
+            if (abortController.signal.aborted) break;
+
+            if (event.type === "run_item_stream_event") {
+              if (event.name === "tool_called") {
+                completeStep("thinking");
+                toolCounter += 1;
+                const toolName =
+                  event.item?.rawItem?.name || event.item?.name || "";
+                activeToolStepId = `tool-${toolCounter}`;
+                startStep(
+                  activeToolStepId,
+                  formatToolStepLabel(toolName),
+                  toolName ? `Running ${toolName}` : "Fetching information",
+                );
+              } else if (event.name === "tool_output" && activeToolStepId) {
+                completeStep(activeToolStepId);
+                activeToolStepId = null;
+                if (!startedVisibleOutput) {
+                  startStep(
+                    "thinking",
+                    "Thinking",
+                    "Synthesizing retrieved results",
+                  );
+                }
+              } else if (
+                event.name === "reasoning_item_created" &&
+                !startedVisibleOutput
+              ) {
+                startStep("thinking", "Thinking", "Reasoning step by step");
+              }
+              continue;
+            }
+
+            if (event.type !== "raw_model_stream_event") continue;
+
+            const rawData = event.data;
+
+            if (rawData?.type === "model") {
+              const delta = rawData.event?.choices?.[0]?.delta;
+              const reasoningDelta =
+                delta?.reasoning || delta?.reasoning_content || "";
+              if (reasoningDelta && !startedVisibleOutput) {
+                startStep("thinking", "Thinking", "Reasoning through details");
+                updateStep("thinking", "Reasoning through details");
+              }
+              continue;
+            }
+
+            if (
+              rawData?.type === "output_text_delta" &&
+              typeof rawData.delta === "string"
+            ) {
+              const { visible, reasoning } = thinkFilter.push(rawData.delta);
+              if (reasoning && !startedVisibleOutput) {
+                startStep("thinking", "Thinking", "Reasoning through details");
+                updateStep("thinking", "Reasoning through details");
+              }
+              if (visible) {
+                handleVisibleDelta(visible);
+              }
+            }
+          }
+
+          const flushed = thinkFilter.flush();
+          if (flushed.visible && !abortController.signal.aborted) {
+            handleVisibleDelta(flushed.visible);
+          }
+
+          if (abortController.signal.aborted) {
+            completeActiveSteps();
+            const partialText = rawVisibleText.trim();
+            if (partialText) {
+              const totalDurationMs = Math.max(100, Date.now() - runStartedAt);
+              const workSteps = serializeSteps();
+              DbChat.messages.push({ role: "user", content: userContent });
+              DbChat.messages.push({
+                role: "assistant",
+                content: partialText,
+                workDurationMs: totalDurationMs,
+                workSteps,
+              });
+              await DbChat.save();
+            }
+            closeStream();
+            return;
+          }
+
+          await streamedResult.completed;
+
+          const baseOutput = rawVisibleText.trim()
+            ? rawVisibleText
+            : stripThinkTags(streamedResult.finalOutput);
+
+          if (!baseOutput.trim()) {
+            throw new Error("No response content received from agent");
+          }
+
+          const truncated = wasTruncatedByLength(streamedResult);
+          const assistantMessage = finalizeAssistantOutput(
+            baseOutput,
+            truncated,
+          );
+
+          if (assistantMessage !== rawVisibleText) {
+            sendEvent("token:replace", { text: assistantMessage });
+          }
+
+          completeActiveSteps();
+
+          const usage = extractTokenUsage(streamedResult);
+          const totalDurationMs = Math.max(100, Date.now() - runStartedAt);
+          const workSteps = serializeSteps();
+
+          DbChat.messages.push({
+            role: "user",
+            content: userContent,
+          });
+
+          DbChat.messages.push({
+            role: "assistant",
+            content: assistantMessage,
+            workDurationMs: totalDurationMs,
+            workSteps,
+          });
+
+          // Only run background summarization if enough OTPM headroom remains this minute.
+          if (usage.outputTokens <= 750) {
+            await compactOverflowIfNeeded(DbChat, summarizeOverflow);
+          }
+
+          await DbChat.save();
+
+          sendEvent("stream:done", {
+            chatId,
+            totalDurationMs,
+            workSteps,
+            truncated,
+            usage,
+          });
+          closeStream();
+        } catch (error) {
+          if (abortController.signal.aborted || isAbortError(error)) {
+            closeStream();
+            return;
+          }
+
+          console.error("Error in AIResponse stream:", error?.message || error);
+
+          for (const step of steps) {
+            if (step.status === "running") {
+              step.status = "error";
+              step.durationMs = Math.max(50, Date.now() - step.startedAt);
+            }
+          }
+
+          const rateLimited = isRateLimitOrQuotaError(error);
+          sendEvent("stream:error", {
+            status: rateLimited ? 429 : 500,
+            message: rateLimited
+              ? "Rate limit reached on Groq free tier. Please wait a moment and try again."
+              : error?.message ||
+                "An error occurred while processing the request",
+          });
+          closeStream();
+        } finally {
+          request.signal?.removeEventListener("abort", handleRequestAbort);
+        }
       },
-      { status: 200 },
-    );
+      cancel() {
+        abortController.abort();
+        request.signal?.removeEventListener("abort", handleRequestAbort);
+      },
+    });
+
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+        Connection: "keep-alive",
+        "X-Accel-Buffering": "no",
+      },
+    });
   } catch (error) {
     console.error("Error in AIResponse:", error?.message || error);
 

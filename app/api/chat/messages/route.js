@@ -24,10 +24,12 @@ export async function GET(request) {
 
 
     //format messages
-    let formatedMessages = [];
-    formatedMessages = chat.messages.map((msg) => {
-      return { role: msg.role, content: msg.content };
-    });
+    const formatedMessages = chat.messages.map((msg) => ({
+      role: msg.role,
+      content: msg.content,
+      workDurationMs: msg.workDurationMs || 0,
+      workSteps: Array.isArray(msg.workSteps) ? msg.workSteps : [],
+    }));
 
     return NextResponse.json(
       { messages: formatedMessages, chatName },
