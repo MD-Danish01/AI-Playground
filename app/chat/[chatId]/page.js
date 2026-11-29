@@ -166,7 +166,7 @@ const ChatPage = ({ params }) => {
     if (chatId) {
       loadChatData();
     }
-  }, [chatId]);
+  }, [chatId, handleNewChat]);
 
   useEffect(() => {
     const updateKeyboardOffset = () => {

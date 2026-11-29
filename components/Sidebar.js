@@ -70,14 +70,13 @@ export default function Sidebar(props) {
 
   useEffect(() => {
     if (cachedUserData) return;
-    getProfileDatafn();
+    const loadProfileData = async () => {
+      const data = await getProfileData();
+      cachedUserData = data;
+      setUserData(data);
+    };
+    loadProfileData();
   }, []);
-
-  const getProfileDatafn = async () => {
-    const data = await getProfileData();
-    cachedUserData = data;
-    setUserData(data);
-  };
   const handleShowProfile = async () => {
     setShowAccountCard(!showAccountCard);
   };

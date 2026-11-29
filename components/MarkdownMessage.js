@@ -4,8 +4,33 @@ import { isValidElement } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import "katex/dist/katex.min.css";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { vscDarkPlus } from "react-syntax-highlighter/dist/esm/styles/prism";
+
+function normalizeMathDelimiters(content) {
+  if (!content) return "";
+
+  return content
+    .split(/(```[\s\S]*?```|`[^`\n]+`)/g)
+    .map((part, index) => {
+      if (index % 2 === 1) return part;
+
+      return part
+        .replace(
+          /\\\[([\s\S]*?)\\\]/g,
+          (_, expr) => `\n$$\n${expr.trim()}\n$$\n`,
+        )
+        .replace(
+          /(?:^|\n)\[\s*\n([\s\S]*?)\n\s*\](?=\n|$)/g,
+          (_, expr) => `\n$$\n${expr.trim()}\n$$\n`,
+        )
+        .replace(/\\\((.+?)\\\)/g, (_, expr) => `$${expr.trim()}$`);
+    })
+    .join("");
+}
 
 function CodeBlock({ children }) {
   const codeElement = isValidElement(children) ? children : null;
@@ -48,7 +73,8 @@ function CodeBlock({ children }) {
 export default function MarkdownMessage({ content }) {
   return (
     <ReactMarkdown
-      remarkPlugins={[remarkBreaks, remarkGfm]}
+      remarkPlugins={[remarkBreaks, remarkGfm, remarkMath]}
+      rehypePlugins={[rehypeKatex]}
       components={{
         p: ({ children }) => (
           <p className="mb-2.5 last:mb-0 text-[14.5px] leading-6 text-neutral-800 dark:text-white/90">
@@ -153,7 +179,7 @@ export default function MarkdownMessage({ content }) {
         ),
       }}
     >
-      {content}
+      {normalizeMathDelimiters(content)}
     </ReactMarkdown>
   );
 }
