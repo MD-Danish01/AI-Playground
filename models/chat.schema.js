@@ -11,6 +11,14 @@ const ChatSchema = new mongoose.Schema(
       type: String,
       default: "New Chat",
     },
+    contextSummary: {
+      type: String,
+      default: "",
+    },
+    summarizedUpTo: {
+      type: Number,
+      default: 0,
+    },
     messages: [
       {
         role: {

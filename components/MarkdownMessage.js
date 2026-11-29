@@ -1,35 +1,46 @@
 "use client";
 
+import { isValidElement } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
+import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
+import { vscDarkPlus } from "react-syntax-highlighter/dist/esm/styles/prism";
 
-function CodeBlock({ inline, className, children, ...props }) {
-  const language = /language-(\w+)/.exec(className || "")?.[1];
-
-  if (inline) {
-    return (
-      <code
-        className="rounded-md bg-white/10 px-1.5 py-0.5 font-mono text-[0.92em] text-white/95"
-        {...props}
-      >
-        {children}
-      </code>
-    );
-  }
+function CodeBlock({ children }) {
+  const codeElement = isValidElement(children) ? children : null;
+  const className = codeElement?.props?.className || "";
+  const language = /language-([\w-]+)/.exec(className)?.[1];
+  const rawCode = String(
+    codeElement ? codeElement.props.children ?? "" : children ?? "",
+  ).replace(/\n$/, "");
 
   return (
-    <div className="my-4 overflow-hidden rounded-2xl border border-white/10 bg-[#111318] shadow-lg">
+    <div className="my-2.5 overflow-hidden rounded-xl border border-neutral-200 dark:border-white/10 bg-[#1e1e1e] shadow-sm">
       {language && (
-        <div className="border-b border-white/10 px-4 py-2 text-xs font-medium uppercase tracking-[0.18em] text-white/45">
+        <div className="border-b border-white/10 bg-[#252526] px-3.5 py-1.5 text-[11px] font-medium uppercase tracking-[0.14em] text-neutral-300">
           {language}
         </div>
       )}
-      <pre className="overflow-x-auto px-4 py-4 text-sm leading-6 text-white/92">
-        <code className={className} {...props}>
-          {children}
-        </code>
-      </pre>
+      <SyntaxHighlighter
+        language={language || "text"}
+        style={vscDarkPlus}
+        customStyle={{
+          margin: 0,
+          padding: "0.875rem 1rem",
+          background: "transparent",
+          fontSize: "13px",
+          lineHeight: "1.55",
+        }}
+        codeTagProps={{
+          style: {
+            fontFamily:
+              "var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
+          },
+        }}
+      >
+        {rawCode}
+      </SyntaxHighlighter>
     </div>
   );
 }
@@ -40,62 +51,93 @@ export default function MarkdownMessage({ content }) {
       remarkPlugins={[remarkBreaks, remarkGfm]}
       components={{
         p: ({ children }) => (
-          <p className="mb-4 last:mb-0 text-[15px] leading-7 text-white/92">
+          <p className="mb-2.5 last:mb-0 text-[14.5px] leading-6 text-neutral-800 dark:text-white/90">
             {children}
           </p>
         ),
         ul: ({ children }) => (
-          <ul className="mb-4 list-disc space-y-2 pl-6 text-[15px] leading-7 text-white/92 last:mb-0">
+          <ul className="mb-2.5 list-disc space-y-1 pl-5 text-[14.5px] leading-6 text-neutral-800 dark:text-white/90 last:mb-0">
             {children}
           </ul>
         ),
         ol: ({ children }) => (
-          <ol className="mb-4 list-decimal space-y-2 pl-6 text-[15px] leading-7 text-white/92 last:mb-0">
+          <ol className="mb-2.5 list-decimal space-y-1 pl-5 text-[14.5px] leading-6 text-neutral-800 dark:text-white/90 last:mb-0">
             {children}
           </ol>
         ),
-        li: ({ children }) => <li className="pl-1 leading-7">{children}</li>,
+        li: ({ children }) => <li className="pl-0.5 leading-6">{children}</li>,
         blockquote: ({ children }) => (
-          <blockquote className="mb-4 rounded-r-xl border-l-2 border-cyan-300/40 bg-white/5 pl-4 pr-4 py-3 italic text-white/80 last:mb-0">
+          <blockquote className="my-2.5 rounded-r-lg border-l-2 border-cyan-600/50 dark:border-cyan-400/50 bg-neutral-100/80 dark:bg-white/5 px-3.5 py-2 italic text-[14px] leading-6 text-neutral-700 dark:text-white/80 last:mb-0">
             {children}
           </blockquote>
         ),
-        code: CodeBlock,
-        pre: ({ children }) => <>{children}</>,
-        hr: () => <hr className="my-5 border-white/10" />,
+        code: ({ className, children }) => (
+          <code
+            className={`rounded-md bg-neutral-200/75 dark:bg-white/10 px-1.5 py-0.5 font-mono text-[0.88em] text-neutral-900 dark:text-white/95${
+              className ? ` ${className}` : ""
+            }`}
+          >
+            {children}
+          </code>
+        ),
+        pre: CodeBlock,
+        hr: () => (
+          <hr className="my-3.5 border-neutral-200 dark:border-white/10" />
+        ),
         strong: ({ children }) => (
-          <strong className="font-semibold text-white/98">{children}</strong>
+          <strong className="font-semibold text-neutral-950 dark:text-white">
+            {children}
+          </strong>
         ),
         h1: ({ children }) => (
-          <h1 className="mb-3 text-2xl font-semibold tracking-tight text-white/98 last:mb-0">
+          <h1 className="mt-3.5 first:mt-0 mb-1.5 text-xl font-semibold tracking-tight text-neutral-950 dark:text-white last:mb-0">
             {children}
           </h1>
         ),
         h2: ({ children }) => (
-          <h2 className="mb-3 text-xl font-semibold tracking-tight text-white/98 last:mb-0">
+          <h2 className="mt-3.5 first:mt-0 mb-1.5 text-lg font-semibold tracking-tight text-neutral-950 dark:text-white last:mb-0">
             {children}
           </h2>
         ),
         h3: ({ children }) => (
-          <h3 className="mb-2 text-lg font-semibold tracking-tight text-white/98 last:mb-0">
+          <h3 className="mt-3 first:mt-0 mb-1.5 text-base font-semibold tracking-tight text-neutral-950 dark:text-white last:mb-0">
             {children}
           </h3>
         ),
+        h4: ({ children }) => (
+          <h4 className="mt-2.5 first:mt-0 mb-1 text-sm font-semibold tracking-tight text-neutral-950 dark:text-white last:mb-0">
+            {children}
+          </h4>
+        ),
         table: ({ children }) => (
-          <div className="my-4 overflow-x-auto rounded-2xl border border-white/10 bg-white/5">
-            <table className="w-full border-collapse text-left text-[15px] text-white/90">
+          <div className="my-2.5 overflow-x-auto rounded-xl border border-neutral-200 dark:border-white/10 bg-white dark:bg-white/[0.03]">
+            <table className="w-full border-collapse text-left text-[13.5px] leading-5">
               {children}
             </table>
           </div>
         ),
-        thead: ({ children }) => <thead className="bg-white/5">{children}</thead>,
+        thead: ({ children }) => (
+          <thead className="bg-neutral-100/80 dark:bg-white/5 border-b border-neutral-200 dark:border-white/10">
+            {children}
+          </thead>
+        ),
+        tbody: ({ children }) => (
+          <tbody className="divide-y divide-neutral-200 dark:divide-white/10">
+            {children}
+          </tbody>
+        ),
+        tr: ({ children }) => (
+          <tr className="hover:bg-neutral-50 dark:hover:bg-white/[0.03] transition-colors">
+            {children}
+          </tr>
+        ),
         th: ({ children }) => (
-          <th className="border-b border-white/10 px-4 py-3 font-semibold text-white/95">
+          <th className="px-3 py-2 font-semibold text-neutral-900 dark:text-white/95 whitespace-nowrap">
             {children}
           </th>
         ),
         td: ({ children }) => (
-          <td className="border-b border-white/10 px-4 py-3 align-top text-white/88">
+          <td className="px-3 py-2 align-top text-neutral-700 dark:text-white/85">
             {children}
           </td>
         ),
@@ -104,7 +146,7 @@ export default function MarkdownMessage({ content }) {
             href={href}
             target="_blank"
             rel="noreferrer"
-            className="font-medium text-cyan-300 underline decoration-cyan-300/30 underline-offset-4 transition-colors hover:text-cyan-200 hover:decoration-cyan-200"
+            className="font-medium text-cyan-700 dark:text-cyan-300 underline decoration-cyan-700/30 dark:decoration-cyan-300/30 underline-offset-4 transition-colors hover:text-cyan-600 dark:hover:text-cyan-200"
           >
             {children}
           </a>

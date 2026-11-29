@@ -1,31 +1,64 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { Chat } from "@/models/chat.schema";
 import connectDB from "@/lib/connectdb";
-import { setDefaultOpenAIClient, setTracingDisabled } from "@openai/agents";
-import OpenAI from "openai";
-import { Content } from "next/font/google";
+import { runAgentWithFallback, titleAgent } from "@/lib/aiClient";
 
-setTracingDisabled(true);
-
-const groqClient = new OpenAI({
-  apiKey: process.env.GROQ_API_KEY,
-  baseURL: "https://api.groq.com/openai/v1",
+const titleRequestSchema = z.object({
+  chatId: z.string().trim().min(1, "chatId is required"),
+  messages: z
+    .array(
+      z.object({
+        role: z.string(),
+        content: z.string(),
+      }),
+    )
+    .min(1, "messages are required"),
 });
 
-setDefaultOpenAIClient(groqClient);
+function buildFallbackTitle(text) {
+  const words = String(text || "")
+    .replace(/[^\w\s-]/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 4);
+
+  if (words.length === 0) return "General Discussion";
+  return words
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ");
+}
+
+function sanitizeTitle(rawTitle, fallbackInput) {
+  const cleaned = String(rawTitle || "")
+    .replace(/["'`*_#]/g, "")
+    .replace(/^(title|the title|here is)\s*:\s*/i, "")
+    .trim();
+
+  if (!cleaned) return buildFallbackTitle(fallbackInput);
+  return cleaned.split(/\s+/).slice(0, 4).join(" ");
+}
 
 export async function POST(request) {
   try {
-    await connectDB();
-    const body = await request.json();
-    const { messages, chatId } = body;
+    const rawBody = await request.json();
+    const parsed = titleRequestSchema.safeParse(rawBody);
 
-    if (!messages || !chatId) {
+    if (!parsed.success) {
       return NextResponse.json(
-        { error: "messages and chatId is required" },
+        {
+          error:
+            parsed.error.issues[0]?.message ||
+            "messages and chatId are required",
+        },
         { status: 400 },
       );
     }
+
+    const { messages, chatId } = parsed.data;
+
+    await connectDB();
 
     const DBchat = await Chat.findById(chatId);
     if (!DBchat) {
@@ -35,33 +68,52 @@ export async function POST(request) {
       );
     }
 
-    //formated message for only user question
-    let formatedMessages = [];
-    formatedMessages = await messages.filter((msg) => msg.role === "user");
+    // Avoid spending tokens if this chat already has a custom title.
+    if (
+      DBchat.chatName &&
+      DBchat.chatName !== "New Chat" &&
+      DBchat.chatName !== "General Discussion"
+    ) {
+      return NextResponse.json(
+        { generatedTitle: DBchat.chatName },
+        { status: 200 },
+      );
+    }
 
-    const response = await groqClient.responses.create({
-      model: process.env.GROQ_MODEL || "qwen/qwen3.8-27b",
-      instructions:
-        "You generate chat titles from user messages; return exactly one professional, topic-specific title in plain text only, with no labels, no quotes, no markdown, no emojis, and no extra explanation; the title must be strictly 2 to 4 words, use only clear English words, avoid punctuation except a hyphen only if absolutely necessary, do not start with phrases like Title, The title, or Here is, and if the topic is unclear return exactly General Discussion.",
-      input: formatedMessages,
-    });
+    const firstUserMessage = messages.find((msg) => msg.role === "user");
+    const promptSnippet = String(firstUserMessage?.content || "")
+      .trim()
+      .slice(0, 240);
 
-    const title = response.output_text;
-    if (title !== "") {
-      DBchat.chatName = response.output_text;
+    if (!promptSnippet) {
+      return NextResponse.json(
+        { generatedTitle: DBchat.chatName || "General Discussion" },
+        { status: 200 },
+      );
+    }
+
+    let title;
+    try {
+      const result = await runAgentWithFallback(titleAgent, promptSnippet);
+      title = sanitizeTitle(result.finalOutput, promptSnippet);
+    } catch (error) {
+      // Never fail or consume retries on tight 1,000 output TPM limits for titles.
+      console.warn("Title generation fallback used:", error?.message);
+      title = buildFallbackTitle(promptSnippet);
+    }
+
+    if (title) {
+      DBchat.chatName = title;
       await DBchat.save();
     }
 
-    return NextResponse.json(
-      { generatedTitle: response.output_text },
-      { status: 200 },
-    );
+    return NextResponse.json({ generatedTitle: title }, { status: 200 });
   } catch (error) {
-    console.error("Error in AIResponse:", error.message);
+    console.error("Error in generatedTitle:", error?.message || error);
     return NextResponse.json(
       {
         error:
-          error.message || "An error occurred while processing the request",
+          error?.message || "An error occurred while processing the request",
       },
       { status: 500 },
     );

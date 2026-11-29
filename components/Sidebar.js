@@ -6,11 +6,21 @@ import {
   FiTrash2,
   FiLogOut,
   FiX,
+  FiSun,
+  FiMoon,
+  FiMonitor,
 } from "react-icons/fi";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { redirectToNewChat } from "@/actions/redirect";
 import { getProfileData, handleSignOut } from "@/actions/getProfileData";
+import { useTheme } from "@/components/ThemeProvider";
+
+const THEME_OPTIONS = [
+  { id: "light", label: "Light", icon: FiSun },
+  { id: "auto", label: "Auto", icon: FiMonitor },
+  { id: "dark", label: "Dark", icon: FiMoon },
+];
 
 export default function Sidebar(props) {
   const { collapsed, onToggle, chatId, titleChanged } = props;
@@ -18,6 +28,7 @@ export default function Sidebar(props) {
   const [showAccountCard, setShowAccountCard] = useState(false);
   const [userData, setUserData] = useState({});
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const { theme, setTheme } = useTheme();
   const isExpanded = !collapsed || mobileDrawerOpen;
 
   useEffect(() => {
@@ -103,24 +114,24 @@ export default function Sidebar(props) {
       >
         <button
           onClick={() => setMobileDrawerOpen(!mobileDrawerOpen)}
-          className="p-2 rounded-lg hover:bg-white/10 transition-colors bg-[#0f1115] border border-white/10"
+          className="p-2 rounded-lg transition-colors bg-white border border-neutral-200 text-neutral-800 hover:bg-neutral-100 dark:bg-[#0f1115] dark:border-white/10 dark:text-white dark:hover:bg-white/10 shadow-sm"
           aria-label="Toggle menu"
         >
-          <FiMenu size={24} className="text-white" />
+          <FiMenu size={22} />
         </button>
       </div>
 
       {/* Mobile Overlay - Closes drawer when clicked */}
       {mobileDrawerOpen && (
         <div
-          className="md:hidden fixed inset-0 bg-black/50 z-30"
+          className="md:hidden fixed inset-0 bg-black/40 dark:bg-black/50 z-30"
           onClick={() => setMobileDrawerOpen(false)}
         />
       )}
 
       {/* Main Sidebar - Desktop & Mobile */}
       <aside
-        className={`fixed md:relative top-0 left-0 h-full max-h-screen bg-[#0f1115] border-r border-white/10 text-white flex flex-col py-5 px-4 transition-transform duration-300 z-40 w-64 ${
+        className={`fixed md:relative top-0 left-0 h-full max-h-screen bg-neutral-50 dark:bg-[#0f1115] border-r border-neutral-200 dark:border-white/10 text-neutral-900 dark:text-white flex flex-col py-5 px-4 transition-transform duration-300 z-40 w-64 ${
           mobileDrawerOpen
             ? "translate-x-0"
             : "-translate-x-full md:translate-x-0"
@@ -130,56 +141,58 @@ export default function Sidebar(props) {
         <div className="flex items-center justify-between mb-6">
           <button
             onClick={onToggle}
-            className="hidden md:inline-block p-2 rounded-lg hover:bg-white/10 transition-colors"
+            className="hidden md:inline-block p-2 rounded-lg text-neutral-600 hover:bg-neutral-200/70 hover:text-neutral-900 dark:text-white/70 dark:hover:bg-white/10 dark:hover:text-white transition-colors"
             aria-label="Toggle sidebar"
           >
-            <FiMenu size={20} className="text-white/70" />
+            <FiMenu size={20} />
           </button>
           {/* Close button for mobile */}
           <button
             onClick={() => setMobileDrawerOpen(false)}
-            className="md:hidden p-2 rounded-lg hover:bg-white/10 transition-colors ml-auto"
+            className="md:hidden p-2 rounded-lg text-neutral-700 hover:bg-neutral-200/70 dark:text-white dark:hover:bg-white/10 transition-colors ml-auto"
             aria-label="Close menu"
           >
-            <FiX size={24} className="text-white" />
+            <FiX size={22} />
           </button>
         </div>
 
         {/* New Chat Button */}
         <button
           onClick={() => handleNewChat()}
-          className={`mb-6 flex items-center justify-center gap-3 rounded-lg bg-white/10 hover:bg-white/15 py-3 transition-colors font-medium text-sm ${isExpanded ? "px-4" : "px-0"}`}
+          className={`mb-6 flex items-center justify-center gap-3 rounded-lg bg-neutral-900 text-white hover:bg-neutral-800 dark:bg-white/10 dark:hover:bg-white/15 py-2.5 transition-colors font-medium text-sm ${isExpanded ? "px-4" : "px-0"}`}
         >
-          <FiPlus size={18} className="text-white/80" />
+          <FiPlus size={18} className="text-white/90" />
           {isExpanded && <span>New chat</span>}
         </button>
 
-        {/* Chat History - Minimal remove scrollbar*/}
+        {/* Chat History */}
         {isExpanded && (
-          <div className="flex-1 space-y-2 overflow-y-auto [&::-webkit-scrollbar]:w-2 [&::-webkit-scrollbar-track]:bg-gray-100 [&::-webkit-scrollbar-thumb]:bg-gray-300 dark:[&::-webkit-scrollbar-track]:bg-neutral-700 dark:[&::-webkit-scrollbar-thumb]:bg-neutral-500">
-            <p className="px-3 py-2 text-xs font-medium text-white/50 uppercase tracking-wider">
+          <div className="flex-1 space-y-2 overflow-y-auto [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-neutral-300 dark:[&::-webkit-scrollbar-thumb]:bg-neutral-700">
+            <p className="px-3 py-1.5 text-xs font-medium text-neutral-500 dark:text-white/50 uppercase tracking-wider">
               Recent
             </p>
-            {/* Placeholder for chat items */}
             <div className="space-y-1">
               {resent.map((chat, index) => {
-                //if chat name is New Chat then not show the chat in the recent chats list
                 if (chat.chatName === "New Chat") return null;
+                const isActive = chat._id === chatId;
                 return (
                   <Link
                     href={`/chat/${chat._id}`}
                     key={index}
                     onClick={() => setMobileDrawerOpen(false)}
-                    className=""
                   >
-                    <div className="items-left justify-between rounded-lg text-sm text-white/70 hover:bg-white/5 cursor-pointer transition-colors truncate flex scrollbar-hide">
-                      <div className="items-left flex-col min-w-[70%] py-3 px-4 truncate">
+                    <div
+                      className={`items-center justify-between rounded-lg text-sm cursor-pointer transition-colors truncate flex ${
+                        isActive
+                          ? "bg-neutral-200/80 text-neutral-950 font-medium dark:bg-white/10 dark:text-white"
+                          : "text-neutral-700 hover:bg-neutral-200/60 dark:text-white/70 dark:hover:bg-white/5"
+                      }`}
+                    >
+                      <div className="flex flex-col min-w-[70%] py-2.5 px-3 truncate">
                         <span className="text-ellipsis overflow-hidden">
                           {chat.chatName}
                         </span>
-
-                        <span className="text-xs text-white/50">
-                          <br />
+                        <span className="text-xs text-neutral-500 dark:text-white/45 mt-0.5">
                           {new Date(chat.createdAt).toLocaleDateString(
                             "en-US",
                             {
@@ -191,12 +204,17 @@ export default function Sidebar(props) {
                         </span>
                       </div>
 
-                      {/*delete chat button */}
                       <button
-                        onClick={() => handleDeleteChat(chat._id)}
-                        className="text-white/70 hover:text-white/90 transition-colors px-2"
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          handleDeleteChat(chat._id);
+                        }}
+                        aria-label="Delete chat"
+                        className="text-neutral-400 hover:text-red-600 dark:text-white/50 dark:hover:text-red-400 transition-colors px-2.5 py-2"
                       >
-                        <FiTrash2 size={20} />
+                        <FiTrash2 size={16} />
                       </button>
                     </div>
                   </Link>
@@ -207,30 +225,68 @@ export default function Sidebar(props) {
         )}
 
         {/* User Section */}
-
         {showAccountCard && (
-          <div className="absolute bottom-20 left-4 right-4 md:right-auto bg-[#1F2020] border border-white/10 rounded-lg p-4 py-4 z-50 md:w-70">
-            <div className="flex items-center gap-4">
-              <img
-                src={userData?.image}
-                alt={"Profile"}
-                className="w-10 h-10 rounded-full"
-              />
-              <div>
-                <p className="font-medium text-white">{userData?.name}</p>
-                <p className="text-sm text-white/70 max-w-48 break-all leading-5">
+          <div className="absolute bottom-20 left-4 right-4 md:right-auto bg-white dark:bg-[#1b1c20] border border-neutral-200 dark:border-white/10 rounded-xl p-4 shadow-xl z-50 md:w-72">
+            <div className="flex items-center gap-3">
+              {userData?.image ? (
+                <img
+                  src={userData.image}
+                  alt="Profile"
+                  className="w-10 h-10 rounded-full object-cover"
+                />
+              ) : (
+                <div className="w-10 h-10 rounded-full bg-neutral-100 dark:bg-white/10 flex items-center justify-center">
+                  <FiUser size={18} className="text-neutral-600 dark:text-white/70" />
+                </div>
+              )}
+              <div className="min-w-0">
+                <p className="font-medium text-sm text-neutral-900 dark:text-white truncate">
+                  {userData?.name || "User"}
+                </p>
+                <p className="text-xs text-neutral-500 dark:text-white/60 break-all leading-4">
                   {userData?.email}
                 </p>
               </div>
             </div>
+
+            {/* Theme Switcher */}
+            <div className="mt-4 pt-3 border-t border-neutral-200 dark:border-white/10">
+              <p className="text-[11px] font-medium uppercase tracking-wider text-neutral-500 dark:text-white/50 mb-2">
+                Theme
+              </p>
+              <div
+                role="radiogroup"
+                aria-label="Theme selection"
+                className="grid grid-cols-3 gap-1 rounded-lg bg-neutral-100 dark:bg-white/5 p-1"
+              >
+                {THEME_OPTIONS.map(({ id, label, icon: Icon }) => {
+                  const active = theme === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      onClick={() => setTheme(id)}
+                      className={`flex items-center justify-center gap-1.5 rounded-md py-1.5 text-xs font-medium transition-all ${
+                        active
+                          ? "bg-white text-neutral-900 shadow-sm dark:bg-white/15 dark:text-white"
+                          : "text-neutral-600 hover:text-neutral-900 dark:text-white/60 dark:hover:text-white"
+                      }`}
+                    >
+                      <Icon size={13} />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             <button
               onClick={handleSignOut}
-              className="flex gap-4 items-center justify-center p-2 mt-4 rounded-lg bg-white/10 hover:bg-white/20 transition-colors w-full"
+              className="flex gap-2.5 items-center justify-center py-2 px-3 mt-3 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-800 dark:bg-white/10 dark:hover:bg-white/15 dark:text-white text-sm font-medium transition-colors w-full"
             >
-              <FiLogOut
-                size={18}
-                className="text-white/70 hover:text-white/90 transition-colors items-center cursor-pointer"
-              />{" "}
+              <FiLogOut size={16} />
               <span>Logout</span>
             </button>
           </div>
@@ -238,23 +294,30 @@ export default function Sidebar(props) {
 
         <div
           onClick={handleShowProfile}
-          className={`bottom-0 pt-4 border-t border-white/10 flex items-center gap-3 cursor-pointer ${isExpanded ? "" : "justify-center"}`}
+          className={`pt-4 border-t border-neutral-200 dark:border-white/10 flex items-center gap-3 cursor-pointer ${isExpanded ? "" : "justify-center"}`}
         >
-          <button className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center transition-colors">
+          <button
+            type="button"
+            className="w-9 h-9 rounded-full bg-neutral-200/80 hover:bg-neutral-200 dark:bg-white/10 dark:hover:bg-white/20 flex items-center justify-center transition-colors shrink-0 overflow-hidden"
+          >
             {userData?.image ? (
               <img
-                src={userData?.image}
-                alt={"Profile"}
-                className="w-10 h-10 rounded-full"
+                src={userData.image}
+                alt="Profile"
+                className="w-9 h-9 rounded-full object-cover"
               />
             ) : (
               <FiUser
-                size={18}
-                className="text-white/70 hover:text-white/90 transition-colors"
+                size={17}
+                className="text-neutral-700 dark:text-white/70"
               />
             )}
           </button>
-          {isExpanded && <span className="text-sm text-white/70">Account</span>}
+          {isExpanded && (
+            <span className="text-sm font-medium text-neutral-700 dark:text-white/80 truncate">
+              {userData?.name || "Account"}
+            </span>
+          )}
         </div>
       </aside>
     </>
