@@ -11,6 +11,7 @@ import {
   FiPlus,
   FiCopy,
   FiArrowUp,
+  FiArrowDown,
   FiSquare,
 } from "react-icons/fi";
 import { redirectToNewChat } from "@/actions/redirect";
@@ -37,37 +38,39 @@ const ChatPage = ({ params }) => {
   const abortControllerRef = useRef(null);
   const streamStartTimeRef = useRef(0);
 
-  const handelGenerateTitle = useCallback(async () => {
-    const firstUserMessage = messages.find((msg) => msg.role === "user");
-    if (!firstUserMessage) return;
+  const handelGenerateTitle = useCallback(
+    async (firstUserMessage) => {
+      if (!firstUserMessage) return;
 
-    titleRequestedForChatRef.current = chatId;
-    try {
-      const response = await fetch("/api/chat/generatedTitle", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          messages: [firstUserMessage],
-          chatId: chatId,
-        }),
-      });
+      titleRequestedForChatRef.current = chatId;
+      try {
+        const response = await fetch("/api/chat/generatedTitle", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            messages: [firstUserMessage],
+            chatId: chatId,
+          }),
+        });
 
-      if (!response.ok) {
-        throw new Error(`API error: ${response.status}`);
+        if (!response.ok) {
+          throw new Error(`API error: ${response.status}`);
+        }
+
+        const result = await response.json();
+        if (result.generatedTitle) {
+          setchatName(result.generatedTitle);
+          settitleChanged((prev) => prev + 1);
+        }
+      } catch (error) {
+        titleRequestedForChatRef.current = null;
+        console.error("Error:", error);
       }
-
-      const result = await response.json();
-      if (result.generatedTitle) {
-        setchatName(result.generatedTitle);
-        settitleChanged((prev) => prev + 1);
-      }
-    } catch (error) {
-      titleRequestedForChatRef.current = null;
-      console.error("Error:", error);
-    }
-  }, [chatId, messages]);
+    },
+    [chatId],
+  );
 
   const handleNewChat = async () => {
     try {
@@ -89,7 +92,10 @@ const ChatPage = ({ params }) => {
         chatName === "") &&
       messages.length > 0
     ) {
-      handelGenerateTitle();
+      const firstUserMessage = messages.find((msg) => msg.role === "user");
+      if (firstUserMessage) {
+        handelGenerateTitle(firstUserMessage);
+      }
     }
   }, [
     chatId,
@@ -97,7 +103,7 @@ const ChatPage = ({ params }) => {
     handelGenerateTitle,
     isStreaming,
     loading,
-    messages.length,
+    messages,
   ]);
 
   useEffect(() => {
@@ -119,8 +125,24 @@ const ChatPage = ({ params }) => {
         const data = await response.json();
 
         if (data.messages) {
-          setmessages(data.messages);
+          const loaded = data.messages.map((msg, idx) => ({
+            ...msg,
+            id: `loaded-${idx}`,
+          }));
+          setmessages(loaded);
           setchatName(data.chatName);
+
+          const lastLoaded = loaded[loaded.length - 1];
+          if (lastLoaded?.role === "assistant" && lastLoaded?.isIncomplete) {
+            setinput((prev) => prev || "continue");
+          }
+
+          window.requestAnimationFrame(() => {
+            const container = messagesContainerRef.current;
+            if (container) {
+              container.scrollTop = container.scrollHeight;
+            }
+          });
         }
       } catch (error) {
         console.error("Error loading chat:", error);
@@ -167,33 +189,47 @@ const ChatPage = ({ params }) => {
     };
   }, []);
 
-  useEffect(() => {
+  const updateIsNearBottom = useCallback(() => {
     const container = messagesContainerRef.current;
     if (!container) return;
-
-    const handleScroll = () => {
-      const distanceFromBottom =
-        container.scrollHeight - container.scrollTop - container.clientHeight;
-      setIsNearBottom(distanceFromBottom < 140);
-    };
-
-    handleScroll();
-    container.addEventListener("scroll", handleScroll);
-
-    return () => {
-      container.removeEventListener("scroll", handleScroll);
-    };
+    const distanceFromBottom =
+      container.scrollHeight - container.scrollTop - container.clientHeight;
+    const next = distanceFromBottom < 140;
+    setIsNearBottom((prev) => (prev === next ? prev : next));
   }, []);
 
   useEffect(() => {
     const container = messagesContainerRef.current;
-    if (!container || !isNearBottom) return;
+    if (!container) return;
 
+    updateIsNearBottom();
+    container.addEventListener("scroll", updateIsNearBottom);
+
+    return () => {
+      container.removeEventListener("scroll", updateIsNearBottom);
+    };
+  }, [updateIsNearBottom]);
+
+  const scrollToBottom = useCallback((behavior = "smooth") => {
+    const container = messagesContainerRef.current;
+    if (!container) return;
     container.scrollTo({
       top: container.scrollHeight,
+      behavior,
+    });
+  }, []);
+
+  const scrollMessageToStart = useCallback((targetId) => {
+    const container = messagesContainerRef.current;
+    if (!container || !targetId) return;
+    const el = container.querySelector(`[data-message-id="${targetId}"]`);
+    if (!el) return;
+    const headerOffset = 68;
+    container.scrollTo({
+      top: Math.max(0, el.offsetTop - headerOffset),
       behavior: "smooth",
     });
-  }, [messages, isNearBottom]);
+  }, []);
 
   useEffect(() => {
     const textarea = textareaRef.current;
@@ -260,35 +296,124 @@ const ChatPage = ({ params }) => {
     abortControllerRef.current?.abort();
   };
 
+  const stripClientContinuePrompt = (text) =>
+    String(text ?? "")
+      .replace(
+        /(?:\r?\n)+\s*[*_(]*\s*(?:please\s+)?(?:reply|type|say|send|enter)\b[^\n]*\bcontinue\b[^\n]*$/i,
+        "",
+      )
+      .replace(
+        /\s*[*_(]+\s*(?:please\s+)?(?:reply|type|say|send|enter)\b[^\n]*\bcontinue\b[^\n]*$/i,
+        "",
+      )
+      .trimEnd();
+
+  const joinClientContinuation = (prevText, nextText) => {
+    const prev = String(prevText ?? "");
+    const next = String(nextText ?? "");
+    if (!prev) return next;
+    if (!next) return prev;
+    if (prev.endsWith("\n") || next.startsWith("\n")) {
+      return `${prev}${next}`;
+    }
+    if (/^(?:#{1,6}\s|```|[-*]\s|\d+\.\s)/.test(next)) {
+      return `${prev}\n\n${next}`;
+    }
+    return `${prev}${next}`;
+  };
+
   const handelSend = async () => {
     const trimmedInput = input.trim();
     if (!trimmedInput || isStreaming) return;
+
+    const lastMessage = messages[messages.length - 1];
+    const isContinueTurn =
+      trimmedInput.toLowerCase() === "continue" &&
+      Boolean(lastMessage?.role === "assistant" && lastMessage?.isIncomplete);
 
     const userMessage = {
       role: "user",
       content: trimmedInput,
     };
 
-    const assistantClientId = `assistant-${Date.now()}`;
-    const streamingPlaceholder = {
-      id: assistantClientId,
-      role: "assistant",
-      content: "",
-      workSteps: [
-        {
-          id: "preparing",
-          label: "Thinking",
-          detail: "Connecting to assistant",
-          status: "running",
-          durationMs: 0,
-        },
-      ],
-      workDurationMs: 0,
-      isStreaming: true,
-    };
+    const targetAssistantId = isContinueTurn
+      ? lastMessage.id || `assistant-${Date.now()}`
+      : `assistant-${Date.now()}`;
 
-    setmessages((prev) => [...prev, userMessage, streamingPlaceholder]);
-    setinput("");
+    const baseContentBeforeContinue = isContinueTurn
+      ? stripClientContinuePrompt(lastMessage.content || "")
+      : "";
+    const baseStepCount = isContinueTurn
+      ? (lastMessage.workSteps || []).length
+      : 0;
+    const baseDurationBeforeContinue = isContinueTurn
+      ? lastMessage.workDurationMs || 0
+      : 0;
+    let continuationBuffer = "";
+
+    if (isContinueTurn) {
+      setmessages((prev) =>
+        prev.map((msg, idx) =>
+          idx === prev.length - 1
+            ? {
+                ...msg,
+                id: targetAssistantId,
+                isStreaming: true,
+                isContinuing: true,
+                workSteps: [
+                  ...(msg.workSteps || []),
+                  {
+                    id: "preparing",
+                    label: "Thinking",
+                    detail: "Continuing response",
+                    status: "running",
+                    durationMs: 0,
+                  },
+                ],
+              }
+            : msg,
+        ),
+      );
+      setinput("");
+
+      // Bring the continuation point into view once, without auto-scrolling during streaming
+      window.requestAnimationFrame(() => {
+        scrollToBottom("smooth");
+      });
+    } else {
+      const streamingPlaceholder = {
+        id: targetAssistantId,
+        role: "assistant",
+        content: "",
+        workSteps: [
+          {
+            id: "preparing",
+            label: "Thinking",
+            detail: "Connecting to assistant",
+            status: "running",
+            durationMs: 0,
+          },
+        ],
+        workDurationMs: 0,
+        isIncomplete: false,
+        isContinuing: false,
+        isStreaming: true,
+      };
+
+      setmessages((prev) => [
+        ...prev.map((msg) =>
+          msg.isIncomplete ? { ...msg, isIncomplete: false } : msg,
+        ),
+        userMessage,
+        streamingPlaceholder,
+      ]);
+      setinput("");
+
+      // Anchor viewport to the start of the new response message and keep it there
+      window.requestAnimationFrame(() => {
+        scrollMessageToStart(targetAssistantId);
+      });
+    }
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
@@ -298,7 +423,7 @@ const ChatPage = ({ params }) => {
     const updateAssistantMessage = (updater) => {
       setmessages((prev) =>
         prev.map((msg) =>
-          msg.id === assistantClientId ? updater(msg) : msg,
+          msg.id === targetAssistantId ? updater(msg) : msg,
         ),
       );
     };
@@ -313,6 +438,7 @@ const ChatPage = ({ params }) => {
         body: JSON.stringify({
           userMessage,
           chatId,
+          continueMessage: isContinueTurn,
         }),
       });
 
@@ -327,98 +453,166 @@ const ChatPage = ({ params }) => {
 
       const reader = response.body.getReader();
       let streamErrorMessage = null;
+      let pendingDelta = "";
+      let rafId = null;
+      let hasFlushedFirstChunk = false;
 
-      await consumeSseStream(reader, (eventName, data) => {
-        if (eventName === "step:start") {
-          updateAssistantMessage((msg) => {
-            // Replace initial client placeholder step once real server steps begin
-            const filtered = (msg.workSteps || []).filter(
-              (s) => s.id !== "preparing",
-            );
-            const exists = filtered.some((s) => s.id === data.id);
-            const nextSteps = exists
-              ? filtered.map((s) =>
-                  s.id === data.id
-                    ? { ...s, status: "running", detail: data.detail || s.detail }
-                    : s,
-                )
-              : [
-                  ...filtered,
-                  {
-                    id: data.id,
-                    label: data.label,
-                    detail: data.detail || "",
-                    status: "running",
-                    durationMs: 0,
-                  },
-                ];
-            return { ...msg, workSteps: nextSteps };
-          });
-          return;
+      const flushPendingTokens = () => {
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
         }
+        if (!pendingDelta) return;
 
-        if (eventName === "step:update") {
+        const chunkToFlush = pendingDelta;
+        pendingDelta = "";
+        hasFlushedFirstChunk = true;
+
+        if (isContinueTurn) {
+          continuationBuffer += chunkToFlush;
+          const merged = joinClientContinuation(
+            baseContentBeforeContinue,
+            continuationBuffer,
+          );
           updateAssistantMessage((msg) => ({
             ...msg,
-            workSteps: (msg.workSteps || []).map((s) =>
-              s.id === data.id ? { ...s, detail: data.detail || s.detail } : s,
-            ),
+            content: merged,
           }));
-          return;
-        }
-
-        if (eventName === "step:done") {
+        } else {
           updateAssistantMessage((msg) => ({
             ...msg,
-            workSteps: (msg.workSteps || []).map((s) =>
-              s.id === data.id
-                ? {
-                    ...s,
-                    status: "done",
-                    durationMs: data.durationMs ?? s.durationMs,
-                    detail: data.detail ?? s.detail,
-                  }
-                : s,
-            ),
+            content: `${msg.content || ""}${chunkToFlush}`,
           }));
-          return;
         }
 
-        if (eventName === "token:delta") {
-          updateAssistantMessage((msg) => ({
-            ...msg,
-            content: `${msg.content || ""}${data.text || ""}`,
-          }));
+        window.requestAnimationFrame(updateIsNearBottom);
+      };
+
+      const scheduleTokenFlush = () => {
+        if (!hasFlushedFirstChunk) {
+          flushPendingTokens();
           return;
         }
+        if (rafId !== null) return;
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          flushPendingTokens();
+        });
+      };
 
-        if (eventName === "token:replace") {
-          updateAssistantMessage((msg) => ({
-            ...msg,
-            content: String(data.text ?? ""),
-          }));
-          return;
-        }
+      try {
+        await consumeSseStream(reader, (eventName, data) => {
+          const scopedStepId = data?.id
+            ? isContinueTurn
+              ? `c${baseStepCount}-${data.id}`
+              : data.id
+            : "";
 
-        if (eventName === "stream:done") {
-          updateAssistantMessage((msg) => ({
-            ...msg,
-            isStreaming: false,
-            workDurationMs:
-              data.totalDurationMs ||
-              Date.now() - streamStartTimeRef.current,
-            workSteps: Array.isArray(data.workSteps)
-              ? data.workSteps
-              : msg.workSteps,
-          }));
-          return;
-        }
+          if (eventName === "step:start") {
+            updateAssistantMessage((msg) => {
+              const filtered = (msg.workSteps || []).filter(
+                (s) => s.id !== "preparing",
+              );
+              const exists = filtered.some((s) => s.id === scopedStepId);
+              const nextSteps = exists
+                ? filtered.map((s) =>
+                    s.id === scopedStepId
+                      ? { ...s, status: "running", detail: data.detail || s.detail }
+                      : s,
+                  )
+                : [
+                    ...filtered,
+                    {
+                      id: scopedStepId,
+                      label: data.label,
+                      detail: data.detail || "",
+                      status: "running",
+                      durationMs: 0,
+                    },
+                  ];
+              return { ...msg, workSteps: nextSteps };
+            });
+            return;
+          }
 
-        if (eventName === "stream:error") {
-          streamErrorMessage =
-            data?.message || "An error occurred while streaming response";
-        }
-      });
+          if (eventName === "step:update") {
+            updateAssistantMessage((msg) => ({
+              ...msg,
+              workSteps: (msg.workSteps || []).map((s) =>
+                s.id === scopedStepId
+                  ? { ...s, detail: data.detail || s.detail }
+                  : s,
+              ),
+            }));
+            return;
+          }
+
+          if (eventName === "step:done") {
+            updateAssistantMessage((msg) => ({
+              ...msg,
+              workSteps: (msg.workSteps || []).map((s) =>
+                s.id === scopedStepId
+                  ? {
+                      ...s,
+                      status: "done",
+                      durationMs: data.durationMs ?? s.durationMs,
+                      detail: data.detail ?? s.detail,
+                    }
+                  : s,
+              ),
+            }));
+            return;
+          }
+
+          if (eventName === "token:delta") {
+            pendingDelta += data.text || "";
+            scheduleTokenFlush();
+            return;
+          }
+
+          if (eventName === "token:replace") {
+            flushPendingTokens();
+            updateAssistantMessage((msg) => ({
+              ...msg,
+              content: String(data.text ?? ""),
+            }));
+            window.requestAnimationFrame(updateIsNearBottom);
+            return;
+          }
+
+          if (eventName === "stream:done") {
+            flushPendingTokens();
+            const needsContinue = Boolean(data.needsContinue);
+            updateAssistantMessage((msg) => ({
+              ...msg,
+              isStreaming: false,
+              isContinuing: false,
+              isIncomplete: needsContinue,
+              workDurationMs:
+                data.totalDurationMs ||
+                baseDurationBeforeContinue +
+                  (Date.now() - streamStartTimeRef.current),
+              workSteps: Array.isArray(data.workSteps)
+                ? data.workSteps
+                : msg.workSteps,
+            }));
+
+            if (needsContinue) {
+              setinput("continue");
+            }
+            window.requestAnimationFrame(updateIsNearBottom);
+            return;
+          }
+
+          if (eventName === "stream:error") {
+            flushPendingTokens();
+            streamErrorMessage =
+              data?.message || "An error occurred while streaming response";
+          }
+        });
+      } finally {
+        flushPendingTokens();
+      }
 
       if (streamErrorMessage) {
         throw new Error(streamErrorMessage);
@@ -430,9 +624,11 @@ const ChatPage = ({ params }) => {
           ? {
               ...msg,
               isStreaming: false,
+              isContinuing: false,
               workDurationMs:
                 msg.workDurationMs ||
-                Date.now() - streamStartTimeRef.current,
+                baseDurationBeforeContinue +
+                  (Date.now() - streamStartTimeRef.current),
             }
           : msg,
       );
@@ -445,7 +641,9 @@ const ChatPage = ({ params }) => {
         updateAssistantMessage((msg) => ({
           ...msg,
           isStreaming: false,
-          workDurationMs: elapsedMs,
+          isContinuing: false,
+          isIncomplete: false,
+          workDurationMs: baseDurationBeforeContinue + elapsedMs,
           workSteps: (msg.workSteps || []).map((s) =>
             s.status === "running" ? { ...s, status: "done" } : s,
           ),
@@ -459,7 +657,9 @@ const ChatPage = ({ params }) => {
       updateAssistantMessage((msg) => ({
         ...msg,
         isStreaming: false,
-        workDurationMs: elapsedMs,
+        isContinuing: false,
+        isIncomplete: isContinueTurn,
+        workDurationMs: baseDurationBeforeContinue + elapsedMs,
         workSteps: (msg.workSteps || []).map((s) =>
           s.status === "running" ? { ...s, status: "error" } : s,
         ),
@@ -562,7 +762,11 @@ const ChatPage = ({ params }) => {
                       </div>
                     </div>
                   ) : (
-                    <div key={message.id || index} className="flex w-full justify-start">
+                    <div
+                      key={message.id || index}
+                      data-message-id={message.id || `msg-${index}`}
+                      className="flex w-full justify-start"
+                    >
                       <div className="group relative w-full rounded-2xl px-2 sm:px-3 py-2">
                         {!message.isStreaming && message.content ? (
                           <button
@@ -588,6 +792,12 @@ const ChatPage = ({ params }) => {
                             <MarkdownMessage content={message.content} />
                           </div>
                         ) : null}
+                        {message.isStreaming && message.isContinuing ? (
+                          <div className="mt-2 inline-flex items-center gap-2 text-xs text-neutral-500 dark:text-white/55">
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-ping" />
+                            <span>Continuing response...</span>
+                          </div>
+                        ) : null}
                       </div>
                     </div>
                   );
@@ -601,7 +811,18 @@ const ChatPage = ({ params }) => {
             className="fixed md:static left-0 right-0 z-20 px-3 md:px-6 pt-3 bg-gradient-to-t from-white via-white/95 to-transparent dark:from-[#1F2020] dark:via-[#1F2020]/95 dark:to-transparent"
             style={{ bottom: isInputFocused ? `${keyboardOffset}px` : "0px" }}
           >
-            <div className="w-full max-w-3xl mx-auto rounded-[26px] border border-neutral-200/90 bg-white dark:border-white/10 dark:bg-[#2a2b2f] px-3.5 pt-3 pb-2.5 mb-3 md:mb-0 shadow-[0_2px_12px_rgba(0,0,0,0.06)] dark:shadow-[0_2px_16px_rgba(0,0,0,0.28)] focus-within:border-neutral-300 dark:focus-within:border-white/20 transition-colors">
+            <div className="relative w-full max-w-3xl mx-auto">
+              {!isNearBottom && messages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => scrollToBottom("smooth")}
+                  aria-label="Move to bottom"
+                  className="absolute -top-11 left-1/2 -translate-x-1/2 z-30 flex h-8 w-8 items-center justify-center rounded-full border border-neutral-200 bg-white text-neutral-700 shadow-md hover:bg-neutral-100 hover:text-neutral-900 dark:border-white/15 dark:bg-[#2a2b2f] dark:text-white/85 dark:hover:bg-[#35363b] transition-all"
+                >
+                  <FiArrowDown className="text-base" />
+                </button>
+              )}
+              <div className="w-full rounded-[26px] border border-neutral-200/90 bg-white dark:border-white/10 dark:bg-[#2a2b2f] px-3.5 pt-3 pb-2.5 mb-3 md:mb-0 shadow-[0_2px_12px_rgba(0,0,0,0.06)] dark:shadow-[0_2px_16px_rgba(0,0,0,0.28)] focus-within:border-neutral-300 dark:focus-within:border-white/20 transition-colors">
               <textarea
                 ref={textareaRef}
                 rows={1}
@@ -664,6 +885,7 @@ const ChatPage = ({ params }) => {
                     )
                   )}
                 </div>
+              </div>
               </div>
             </div>
           </div>

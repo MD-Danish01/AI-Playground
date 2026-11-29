@@ -101,13 +101,13 @@ const WorkStepsTimeline = ({
       {isExpanded && hasSteps && (
         <div className="mt-1.5 rounded-xl border border-neutral-200/80 bg-neutral-50/80 px-3 py-2.5 dark:border-white/10 dark:bg-white/[0.03]">
           <ul className="space-y-2">
-            {steps.map((step) => {
+            {steps.map((step, index) => {
               const isRunning = step.status === "running";
               const isError = step.status === "error";
 
               return (
                 <li
-                  key={step.id}
+                  key={`${step.id}-${index}`}
                   className="flex items-start justify-between gap-3 text-xs"
                 >
                   <div className="flex items-start gap-2 min-w-0">

@@ -3,13 +3,17 @@ import { z } from "zod";
 import { Chat } from "@/models/chat.schema";
 import connectDB from "@/lib/connectdb";
 import {
+  MAX_CHAT_OUTPUT_TOKENS,
   chatAgent,
   createThinkTagFilter,
+  detectNeedsContinue,
   extractTokenUsage,
   finalizeAssistantOutput,
   isRateLimitOrQuotaError,
+  joinContinuationText,
   runAgentStreamWithFallback,
   runAgentWithFallback,
+  stripContinuePrompt,
   summarizerAgent,
   wasTruncatedByLength,
 } from "@/lib/aiClient";
@@ -24,6 +28,7 @@ export const dynamic = "force-dynamic";
 
 const aiRequestSchema = z.object({
   chatId: z.string().trim().min(1, "chatId is required"),
+  continueMessage: z.boolean().optional(),
   userMessage: z.object({
     content: z.string().trim().min(1, "User message content is required"),
   }),
@@ -92,7 +97,7 @@ export async function POST(request) {
       );
     }
 
-    const { chatId, userMessage } = parsed.data;
+    const { chatId, userMessage, continueMessage } = parsed.data;
     const userContent = userMessage.content;
 
     await connectDB();
@@ -104,6 +109,13 @@ export async function POST(request) {
         { status: 404 },
       );
     }
+
+    const lastSavedMessage = DbChat.messages[DbChat.messages.length - 1];
+    const isContinuation = Boolean(
+      (continueMessage || userContent.trim().toLowerCase() === "continue") &&
+        lastSavedMessage?.role === "assistant" &&
+        lastSavedMessage?.isIncomplete,
+    );
 
     const encoder = new TextEncoder();
     const abortController = new AbortController();
@@ -219,7 +231,10 @@ export async function POST(request) {
               ? "Loading summary and recent messages"
               : "Loading recent messages",
           );
-          const inputThread = buildTokenEfficientThread(DbChat, userContent);
+          const promptForThread = isContinuation
+            ? "Continue seamlessly from the exact point where your previous response stopped. Do not repeat earlier text, code, or headings. Output only the remaining continuation."
+            : userContent;
+          const inputThread = buildTokenEfficientThread(DbChat, promptForThread);
           completeStep(
             "context",
             DbChat.contextSummary
@@ -244,6 +259,7 @@ export async function POST(request) {
           let startedFormatting = false;
           let toolCounter = 0;
           let activeToolStepId = null;
+          let streamFinishReason = null;
 
           const handleVisibleDelta = (visibleText) => {
             if (!visibleText) return;
@@ -315,7 +331,11 @@ export async function POST(request) {
             const rawData = event.data;
 
             if (rawData?.type === "model") {
-              const delta = rawData.event?.choices?.[0]?.delta;
+              const choice = rawData.event?.choices?.[0];
+              if (choice?.finish_reason) {
+                streamFinishReason = choice.finish_reason;
+              }
+              const delta = choice?.delta;
               const reasoningDelta =
                 delta?.reasoning || delta?.reasoning_content || "";
               if (reasoningDelta && !startedVisibleOutput) {
@@ -351,13 +371,27 @@ export async function POST(request) {
             if (partialText) {
               const totalDurationMs = Math.max(100, Date.now() - runStartedAt);
               const workSteps = serializeSteps();
-              DbChat.messages.push({ role: "user", content: userContent });
-              DbChat.messages.push({
-                role: "assistant",
-                content: partialText,
-                workDurationMs: totalDurationMs,
-                workSteps,
-              });
+              if (isContinuation && lastSavedMessage) {
+                lastSavedMessage.content = joinContinuationText(
+                  stripContinuePrompt(lastSavedMessage.content),
+                  partialText,
+                );
+                lastSavedMessage.workDurationMs =
+                  (lastSavedMessage.workDurationMs || 0) + totalDurationMs;
+                lastSavedMessage.workSteps = [
+                  ...(lastSavedMessage.workSteps || []),
+                  ...workSteps,
+                ];
+              } else {
+                DbChat.messages.push({ role: "user", content: userContent });
+                DbChat.messages.push({
+                  role: "assistant",
+                  content: partialText,
+                  workDurationMs: totalDurationMs,
+                  workSteps,
+                  isIncomplete: false,
+                });
+              }
               await DbChat.save();
             }
             closeStream();
@@ -374,33 +408,82 @@ export async function POST(request) {
             throw new Error("No response content received from agent");
           }
 
-          const truncated = wasTruncatedByLength(streamedResult);
-          const assistantMessage = finalizeAssistantOutput(
-            baseOutput,
-            truncated,
-          );
-
-          if (assistantMessage !== rawVisibleText) {
-            sendEvent("token:replace", { text: assistantMessage });
-          }
+          const usage = extractTokenUsage(streamedResult);
+          const truncated =
+            streamFinishReason === "length" ||
+            wasTruncatedByLength(streamedResult) ||
+            usage.outputTokens >= MAX_CHAT_OUTPUT_TOKENS - 10;
+          const needsContinue = detectNeedsContinue(baseOutput, truncated);
+          const cleanedOutput = needsContinue
+            ? stripContinuePrompt(baseOutput)
+            : baseOutput;
 
           completeActiveSteps();
 
-          const usage = extractTokenUsage(streamedResult);
           const totalDurationMs = Math.max(100, Date.now() - runStartedAt);
           const workSteps = serializeSteps();
 
-          DbChat.messages.push({
-            role: "user",
-            content: userContent,
-          });
+          let finalTotalDurationMs = totalDurationMs;
+          let finalWorkSteps = workSteps;
 
-          DbChat.messages.push({
-            role: "assistant",
-            content: assistantMessage,
-            workDurationMs: totalDurationMs,
-            workSteps,
-          });
+          if (isContinuation && lastSavedMessage) {
+            const strippedPrev = stripContinuePrompt(lastSavedMessage.content);
+            const rawJoined = joinContinuationText(
+              strippedPrev,
+              cleanedOutput,
+            );
+            const merged = needsContinue
+              ? rawJoined.trimStart()
+              : finalizeAssistantOutput(rawJoined, true);
+
+            const expectedClientJoined = joinContinuationText(
+              strippedPrev,
+              rawVisibleText,
+            );
+            if (merged !== expectedClientJoined) {
+              sendEvent("token:replace", { text: merged, fullReplace: true });
+            }
+
+            lastSavedMessage.content = merged;
+            lastSavedMessage.workDurationMs =
+              (lastSavedMessage.workDurationMs || 0) + totalDurationMs;
+            lastSavedMessage.workSteps = [
+              ...(lastSavedMessage.workSteps || []),
+              ...workSteps,
+            ];
+            lastSavedMessage.isIncomplete = needsContinue;
+
+            finalTotalDurationMs = lastSavedMessage.workDurationMs;
+            finalWorkSteps = lastSavedMessage.workSteps;
+          } else {
+            if (lastSavedMessage?.isIncomplete) {
+              lastSavedMessage.isIncomplete = false;
+            }
+
+            const assistantMessage = needsContinue
+              ? cleanedOutput.trimStart()
+              : finalizeAssistantOutput(cleanedOutput, true);
+
+            if (assistantMessage !== rawVisibleText) {
+              sendEvent("token:replace", {
+                text: assistantMessage,
+                fullReplace: true,
+              });
+            }
+
+            DbChat.messages.push({
+              role: "user",
+              content: userContent,
+            });
+
+            DbChat.messages.push({
+              role: "assistant",
+              content: assistantMessage,
+              workDurationMs: totalDurationMs,
+              workSteps,
+              isIncomplete: needsContinue,
+            });
+          }
 
           // Only run background summarization if enough OTPM headroom remains this minute.
           if (usage.outputTokens <= 750) {
@@ -411,9 +494,11 @@ export async function POST(request) {
 
           sendEvent("stream:done", {
             chatId,
-            totalDurationMs,
-            workSteps,
+            totalDurationMs: finalTotalDurationMs,
+            workSteps: finalWorkSteps,
             truncated,
+            needsContinue,
+            continued: isContinuation,
             usage,
           });
           closeStream();
