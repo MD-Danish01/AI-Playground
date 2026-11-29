@@ -6,9 +6,7 @@ import mongoose from "mongoose";
 
 export async function GET(request) {
   try {
-    await connectDB();
-
-    const session = await auth();
+    const [, session] = await Promise.all([connectDB(), auth()]);
 
     if (!session) {
       return NextResponse.redirect(
@@ -18,25 +16,24 @@ export async function GET(request) {
 
     const userId = new mongoose.Types.ObjectId(session.user.id);
 
-    const existingnewChat = await Chat.findOne({
-      $and: [{ userId: userId }, { chatName: "New Chat" }],
-    });
+    const existingNewChat = await Chat.findOne({
+      userId: userId,
+      chatName: "New Chat",
+    })
+      .select("_id")
+      .lean();
 
-    if (existingnewChat && existingnewChat.messages.length === 0) {
-      await Chat.deleteOne({ _id: existingnewChat._id });
+    if (existingNewChat) {
+      return NextResponse.json({ chatId: existingNewChat._id });
     }
 
-    if (existingnewChat?.messages.length > 0) {
-      return NextResponse.json({ chatId: existingnewChat._id });
-    }
-
-    const newCaht = await Chat.create({
+    const newChat = await Chat.create({
       userId: userId,
       chatName: "New Chat",
       messages: [],
     });
 
-    return NextResponse.json({ chatId: newCaht._id });
+    return NextResponse.json({ chatId: newChat._id });
   } catch (error) {
     console.error("Error creating new chat:", error);
     return NextResponse.json(

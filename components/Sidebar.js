@@ -12,9 +12,12 @@ import {
 } from "react-icons/fi";
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { redirectToNewChat } from "@/actions/redirect";
+import { useRouter } from "next/navigation";
 import { getProfileData, handleSignOut } from "@/actions/getProfileData";
 import { useTheme } from "@/components/ThemeProvider";
+
+let cachedUserData = null;
+let cachedRecentChats = null;
 
 const THEME_OPTIONS = [
   { id: "light", label: "Light", icon: FiSun },
@@ -24,10 +27,12 @@ const THEME_OPTIONS = [
 
 export default function Sidebar(props) {
   const { collapsed, onToggle, chatId, titleChanged } = props;
-  const [resent, setresent] = useState([]);
+  const router = useRouter();
+  const [resent, setresent] = useState(() => cachedRecentChats || []);
   const [showAccountCard, setShowAccountCard] = useState(false);
-  const [userData, setUserData] = useState({});
+  const [userData, setUserData] = useState(() => cachedUserData || {});
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const [isCreatingChat, setIsCreatingChat] = useState(false);
   const { theme, setTheme } = useTheme();
   const isExpanded = !collapsed || mobileDrawerOpen;
 
@@ -54,30 +59,44 @@ export default function Sidebar(props) {
 
     fetch(`/api/chat/resent?chatId=${chatId}`, requestOptions)
       .then((response) => response.json())
-      .then((result) => setresent(result.resent))
+      .then((result) => {
+        if (Array.isArray(result.resent)) {
+          cachedRecentChats = result.resent;
+          setresent(result.resent);
+        }
+      })
       .catch((error) => console.error(error));
   }, [chatId, titleChanged]);
 
   useEffect(() => {
+    if (cachedUserData) return;
     getProfileDatafn();
-  }, [""]);
+  }, []);
 
   const getProfileDatafn = async () => {
-    const userData = await getProfileData();
-    setUserData(userData);
+    const data = await getProfileData();
+    cachedUserData = data;
+    setUserData(data);
   };
   const handleShowProfile = async () => {
     setShowAccountCard(!showAccountCard);
   };
 
   const handleNewChat = async () => {
+    if (isCreatingChat) return;
+    setIsCreatingChat(true);
     try {
       const response = await fetch(`/api/chat/createNewChat`);
       const data = await response.json();
       setMobileDrawerOpen(false);
-      await redirectToNewChat(data.chatId);
+      if (data.chatId && data.chatId !== chatId) {
+        sessionStorage.setItem("pendingNewChatId", String(data.chatId));
+        router.push(`/chat/${data.chatId}`);
+      }
     } catch (error) {
       console.error("Error creating new chat:", error);
+    } finally {
+      setIsCreatingChat(false);
     }
   };
 
@@ -158,11 +177,12 @@ export default function Sidebar(props) {
 
         {/* New Chat Button */}
         <button
-          onClick={() => handleNewChat()}
-          className={`mb-6 flex items-center justify-center gap-3 rounded-lg bg-neutral-900 text-white hover:bg-neutral-800 dark:bg-white/10 dark:hover:bg-white/15 py-2.5 transition-colors font-medium text-sm ${isExpanded ? "px-4" : "px-0"}`}
+          onClick={handleNewChat}
+          disabled={isCreatingChat}
+          className={`mb-6 flex items-center justify-center gap-3 rounded-lg bg-neutral-900 text-white hover:bg-neutral-800 dark:bg-white/10 dark:hover:bg-white/15 py-2.5 transition-colors font-medium text-sm disabled:opacity-60 ${isExpanded ? "px-4" : "px-0"}`}
         >
           <FiPlus size={18} className="text-white/90" />
-          {isExpanded && <span>New chat</span>}
+          {isExpanded && <span>{isCreatingChat ? "Opening..." : "New chat"}</span>}
         </button>
 
         {/* Chat History */}

@@ -79,4 +79,7 @@ const ChatSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
+ChatSchema.index({ userId: 1, chatName: 1 });
+ChatSchema.index({ userId: 1, createdAt: -1 });
+
 export const Chat = mongoose.models.Chat || mongoose.model("Chat", ChatSchema);

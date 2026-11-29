@@ -14,11 +14,12 @@ import {
   FiArrowDown,
   FiSquare,
 } from "react-icons/fi";
-import { redirectToNewChat } from "@/actions/redirect";
+import { useRouter } from "next/navigation";
 
 const ChatPage = ({ params }) => {
   const Id = React.use(params);
   const chatId = Id.chatId;
+  const router = useRouter();
 
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(true);
   const [messages, setmessages] = useState([]);
@@ -72,15 +73,18 @@ const ChatPage = ({ params }) => {
     [chatId],
   );
 
-  const handleNewChat = async () => {
+  const handleNewChat = useCallback(async () => {
     try {
       const response = await fetch(`/api/chat/createNewChat`);
       const data = await response.json();
-      await redirectToNewChat(data.chatId);
+      if (data.chatId) {
+        sessionStorage.setItem("pendingNewChatId", String(data.chatId));
+        router.push(`/chat/${data.chatId}`);
+      }
     } catch (error) {
       console.error("Error creating new chat:", error);
     }
-  };
+  }, [router]);
 
   useEffect(() => {
     if (
@@ -108,6 +112,14 @@ const ChatPage = ({ params }) => {
 
   useEffect(() => {
     const loadChatData = async () => {
+      if (sessionStorage.getItem("pendingNewChatId") === chatId) {
+        sessionStorage.removeItem("pendingNewChatId");
+        setmessages([]);
+        setchatName("New Chat");
+        setLoading(false);
+        return;
+      }
+
       try {
         setLoading(true);
         const response = await fetch(`/api/chat/messages?chatId=${chatId}`);
