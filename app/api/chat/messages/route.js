@@ -29,6 +29,7 @@ export async function GET(request) {
       content: msg.content,
       workDurationMs: msg.workDurationMs || 0,
       workSteps: Array.isArray(msg.workSteps) ? msg.workSteps : [],
+      isIncomplete: Boolean(msg.isIncomplete),
     }));
 
     return NextResponse.json(
