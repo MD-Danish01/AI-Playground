@@ -521,7 +521,7 @@ export async function POST(request) {
           sendEvent("stream:error", {
             status: rateLimited ? 429 : 500,
             message: rateLimited
-              ? "Rate limit reached on Groq free tier. Please wait a moment and try again."
+              ? "Rate limit reache. Please wait a moment and try again."
               : error?.message ||
                 "An error occurred while processing the request",
           });

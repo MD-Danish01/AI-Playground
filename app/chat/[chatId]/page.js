@@ -21,7 +21,30 @@ const ChatPage = ({ params }) => {
   const chatId = Id.chatId;
   const router = useRouter();
 
-  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(true);
+  const usePersistentState = (key, defaultValue) => {
+    const [state, setState] = useState(defaultValue);
+    const [loaded, setLoaded] = useState(false);
+
+    useEffect(() => {
+      try {
+        const saved = window.localStorage.getItem(key);
+        if (saved !== null) setState(JSON.parse(saved));
+      } catch {
+        // Keep the default value if storage is unavailable or invalid.
+      } finally {
+        setLoaded(true);
+      }
+    }, [key]);
+
+    useEffect(() => {
+      if (!loaded) return;
+      window.localStorage.setItem(key, JSON.stringify(state));
+
+    }, [key, state, loaded]);
+    return [state, setState];
+  };
+
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = usePersistentState("isSidebarCollapsed", true)
   const [messages, setmessages] = useState([]);
   const [input, setinput] = useState("");
   const [loading, setLoading] = useState(true);
@@ -368,21 +391,21 @@ const ChatPage = ({ params }) => {
         prev.map((msg, idx) =>
           idx === prev.length - 1
             ? {
-                ...msg,
-                id: targetAssistantId,
-                isStreaming: true,
-                isContinuing: true,
-                workSteps: [
-                  ...(msg.workSteps || []),
-                  {
-                    id: "preparing",
-                    label: "Thinking",
-                    detail: "Continuing response",
-                    status: "running",
-                    durationMs: 0,
-                  },
-                ],
-              }
+              ...msg,
+              id: targetAssistantId,
+              isStreaming: true,
+              isContinuing: true,
+              workSteps: [
+                ...(msg.workSteps || []),
+                {
+                  id: "preparing",
+                  label: "Thinking",
+                  detail: "Continuing response",
+                  status: "running",
+                  durationMs: 0,
+                },
+              ],
+            }
             : msg,
         ),
       );
@@ -528,20 +551,20 @@ const ChatPage = ({ params }) => {
               const exists = filtered.some((s) => s.id === scopedStepId);
               const nextSteps = exists
                 ? filtered.map((s) =>
-                    s.id === scopedStepId
-                      ? { ...s, status: "running", detail: data.detail || s.detail }
-                      : s,
-                  )
+                  s.id === scopedStepId
+                    ? { ...s, status: "running", detail: data.detail || s.detail }
+                    : s,
+                )
                 : [
-                    ...filtered,
-                    {
-                      id: scopedStepId,
-                      label: data.label,
-                      detail: data.detail || "",
-                      status: "running",
-                      durationMs: 0,
-                    },
-                  ];
+                  ...filtered,
+                  {
+                    id: scopedStepId,
+                    label: data.label,
+                    detail: data.detail || "",
+                    status: "running",
+                    durationMs: 0,
+                  },
+                ];
               return { ...msg, workSteps: nextSteps };
             });
             return;
@@ -565,11 +588,11 @@ const ChatPage = ({ params }) => {
               workSteps: (msg.workSteps || []).map((s) =>
                 s.id === scopedStepId
                   ? {
-                      ...s,
-                      status: "done",
-                      durationMs: data.durationMs ?? s.durationMs,
-                      detail: data.detail ?? s.detail,
-                    }
+                    ...s,
+                    status: "done",
+                    durationMs: data.durationMs ?? s.durationMs,
+                    detail: data.detail ?? s.detail,
+                  }
                   : s,
               ),
             }));
@@ -603,7 +626,7 @@ const ChatPage = ({ params }) => {
               workDurationMs:
                 data.totalDurationMs ||
                 baseDurationBeforeContinue +
-                  (Date.now() - streamStartTimeRef.current),
+                (Date.now() - streamStartTimeRef.current),
               workSteps: Array.isArray(data.workSteps)
                 ? data.workSteps
                 : msg.workSteps,
@@ -634,14 +657,14 @@ const ChatPage = ({ params }) => {
       updateAssistantMessage((msg) =>
         msg.isStreaming
           ? {
-              ...msg,
-              isStreaming: false,
-              isContinuing: false,
-              workDurationMs:
-                msg.workDurationMs ||
-                baseDurationBeforeContinue +
-                  (Date.now() - streamStartTimeRef.current),
-            }
+            ...msg,
+            isStreaming: false,
+            isContinuing: false,
+            workDurationMs:
+              msg.workDurationMs ||
+              baseDurationBeforeContinue +
+              (Date.now() - streamStartTimeRef.current),
+          }
           : msg,
       );
     } catch (error) {
@@ -835,69 +858,69 @@ const ChatPage = ({ params }) => {
                 </button>
               )}
               <div className="w-full rounded-[26px] border border-neutral-200/90 bg-white dark:border-white/10 dark:bg-[#2a2b2f] px-3.5 pt-3 pb-2.5 mb-3 md:mb-0 shadow-[0_2px_12px_rgba(0,0,0,0.06)] dark:shadow-[0_2px_16px_rgba(0,0,0,0.28)] focus-within:border-neutral-300 dark:focus-within:border-white/20 transition-colors">
-              <textarea
-                ref={textareaRef}
-                rows={1}
-                className="w-full bg-transparent border-none outline-none resize-none max-h-40 overflow-y-auto px-1.5 pt-0.5 pb-2 text-[15px] leading-6 text-neutral-900 placeholder:text-neutral-500 dark:text-white/95 dark:placeholder:text-white/50 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-neutral-300 dark:[&::-webkit-scrollbar-thumb]:bg-neutral-600"
-                placeholder="Ask anything"
-                value={input}
-                onChange={(e) => setinput(e.target.value)}
-                onFocus={() => setIsInputFocused(true)}
-                onBlur={() => setIsInputFocused(false)}
-                onKeyDown={(e) => {
-                  if (
-                    e.key === "Enter" &&
-                    !e.shiftKey &&
-                    !e.nativeEvent.isComposing
-                  ) {
-                    e.preventDefault();
-                    if (input.trim() && !isStreaming) {
-                      handelSend();
+                <textarea
+                  ref={textareaRef}
+                  rows={1}
+                  className="w-full bg-transparent border-none outline-none resize-none max-h-40 overflow-y-auto px-1.5 pt-0.5 pb-2 text-[15px] leading-6 text-neutral-900 placeholder:text-neutral-500 dark:text-white/95 dark:placeholder:text-white/50 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-neutral-300 dark:[&::-webkit-scrollbar-thumb]:bg-neutral-600"
+                  placeholder="Ask anything"
+                  value={input}
+                  onChange={(e) => setinput(e.target.value)}
+                  onFocus={() => setIsInputFocused(true)}
+                  onBlur={() => setIsInputFocused(false)}
+                  onKeyDown={(e) => {
+                    if (
+                      e.key === "Enter" &&
+                      !e.shiftKey &&
+                      !e.nativeEvent.isComposing
+                    ) {
+                      e.preventDefault();
+                      if (input.trim() && !isStreaming) {
+                        handelSend();
+                      }
                     }
-                  }
-                }}
-              />
-              <div className="flex items-center justify-between pt-1">
-                <button
-                  type="button"
-                  onClick={handelCommingSoon}
-                  aria-label="Add attachment"
-                  className="w-9 h-9 rounded-full flex items-center justify-center bg-neutral-100 text-neutral-800 hover:bg-neutral-200/80 dark:bg-white/10 dark:text-white/90 dark:hover:bg-white/15 transition-colors shrink-0"
-                >
-                  <FiPlus className="text-lg" />
-                </button>
-                <div className="flex items-center gap-1.5">
+                  }}
+                />
+                <div className="flex items-center justify-between pt-1">
                   <button
                     type="button"
                     onClick={handelCommingSoon}
-                    aria-label="Voice input"
-                    className="w-9 h-9 rounded-full flex items-center justify-center text-neutral-800 hover:bg-neutral-100 dark:text-white/90 dark:hover:bg-white/10 transition-colors shrink-0"
+                    aria-label="Add attachment"
+                    className="w-9 h-9 rounded-full flex items-center justify-center bg-neutral-100 text-neutral-800 hover:bg-neutral-200/80 dark:bg-white/10 dark:text-white/90 dark:hover:bg-white/15 transition-colors shrink-0"
                   >
-                    <FiMic className="text-[19px]" />
+                    <FiPlus className="text-lg" />
                   </button>
-                  {isStreaming ? (
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={handleStopStreaming}
-                      aria-label="Stop generating"
-                      className="w-9 h-9 rounded-full flex items-center justify-center bg-neutral-900 text-white hover:bg-neutral-800 dark:bg-white dark:text-neutral-900 dark:hover:bg-white/90 transition-colors shrink-0"
+                      onClick={handelCommingSoon}
+                      aria-label="Voice input"
+                      className="w-9 h-9 rounded-full flex items-center justify-center text-neutral-800 hover:bg-neutral-100 dark:text-white/90 dark:hover:bg-white/10 transition-colors shrink-0"
                     >
-                      <FiSquare className="text-xs fill-current" />
+                      <FiMic className="text-[19px]" />
                     </button>
-                  ) : (
-                    input.trim() && (
+                    {isStreaming ? (
                       <button
                         type="button"
-                        onClick={handelSend}
-                        aria-label="Send message"
+                        onClick={handleStopStreaming}
+                        aria-label="Stop generating"
                         className="w-9 h-9 rounded-full flex items-center justify-center bg-neutral-900 text-white hover:bg-neutral-800 dark:bg-white dark:text-neutral-900 dark:hover:bg-white/90 transition-colors shrink-0"
                       >
-                        <FiArrowUp className="text-lg" />
+                        <FiSquare className="text-xs fill-current" />
                       </button>
-                    )
-                  )}
+                    ) : (
+                      input.trim() && (
+                        <button
+                          type="button"
+                          onClick={handelSend}
+                          aria-label="Send message"
+                          className="w-9 h-9 rounded-full flex items-center justify-center bg-neutral-900 text-white hover:bg-neutral-800 dark:bg-white dark:text-neutral-900 dark:hover:bg-white/90 transition-colors shrink-0"
+                        >
+                          <FiArrowUp className="text-lg" />
+                        </button>
+                      )
+                    )}
+                  </div>
                 </div>
-              </div>
               </div>
             </div>
           </div>
