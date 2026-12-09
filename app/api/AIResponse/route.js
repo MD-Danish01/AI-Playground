@@ -55,11 +55,30 @@ function stripThinkTags(text) {
 
 function formatToolStepLabel(toolName) {
   const normalized = String(toolName || "").toLowerCase();
+  if (
+    normalized.includes("document") ||
+    normalized.includes("retrieve") ||
+    normalized.includes("rag")
+  ) {
+    return "Searching documents";
+  }
   if (normalized.includes("search") || normalized.includes("web")) {
     return "Web search";
   }
   if (!toolName) return "Running tool";
   return `Using ${toolName}`;
+}
+
+function formatToolStepDetail(toolName) {
+  const normalized = String(toolName || "").toLowerCase();
+  if (
+    normalized.includes("document") ||
+    normalized.includes("retrieve") ||
+    normalized.includes("rag")
+  ) {
+    return "Retrieving relevant context from uploaded PDFs";
+  }
+  return toolName ? `Running ${toolName}` : "Fetching information";
 }
 
 function hasFormattingMarkers(text) {
@@ -252,7 +271,10 @@ export async function POST(request) {
           const streamedResult = await runAgentStreamWithFallback(
             chatAgent,
             inputThread,
-            { signal: abortController.signal },
+            {
+              signal: abortController.signal,
+              context: { chatId },
+            },
           );
 
           let startedVisibleOutput = false;
@@ -305,7 +327,7 @@ export async function POST(request) {
                 startStep(
                   activeToolStepId,
                   formatToolStepLabel(toolName),
-                  toolName ? `Running ${toolName}` : "Fetching information",
+                  formatToolStepDetail(toolName),
                 );
               } else if (event.name === "tool_output" && activeToolStepId) {
                 completeStep(activeToolStepId);

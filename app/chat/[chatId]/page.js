@@ -55,9 +55,12 @@ const ChatPage = ({ params }) => {
   const [isNearBottom, setIsNearBottom] = useState(true);
   const [copiedMessageKey, setCopiedMessageKey] = useState(null);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [isUploadingPdf, setIsUploadingPdf] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState(null);
   const copiedTimerRef = useRef(null);
   const messagesContainerRef = useRef(null);
   const textareaRef = useRef(null);
+  const pdfInputRef = useRef(null);
   const titleRequestedForChatRef = useRef(null);
   const abortControllerRef = useRef(null);
   const streamStartTimeRef = useRef(0);
@@ -714,6 +717,68 @@ const ChatPage = ({ params }) => {
     alert("This feature is coming soon!");
   };
 
+  const handleTriggerPdfUpload = () => {
+    if (isUploadingPdf) return;
+    pdfInputRef.current?.click();
+  };
+
+  const handlePdfUpload = async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+
+    const isPdf =
+      file.type === "application/pdf" ||
+      file.name.toLowerCase().endsWith(".pdf");
+
+    if (!isPdf) {
+      setUploadStatus({
+        type: "error",
+        message: "Please select a valid PDF file.",
+      });
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append("file", file);
+    formData.append("chatId", chatId);
+
+    setIsUploadingPdf(true);
+    setUploadStatus({
+      type: "loading",
+      message: `Uploading ${file.name}...`,
+    });
+
+    try {
+      const response = await fetch("/api/upload/pdf", {
+        method: "POST",
+        body: formData,
+      });
+
+      const result = await response.json().catch(() => null);
+      console.log("RAG PDF upload response:", response.status, result);
+
+      if (!response.ok) {
+        throw new Error(
+          result?.error || `Upload failed with status ${response.status}`,
+        );
+      }
+
+      setUploadStatus({
+        type: "success",
+        message: result?.message || `Uploaded ${file.name}`,
+      });
+    } catch (error) {
+      console.error("Error uploading PDF:", error);
+      setUploadStatus({
+        type: "error",
+        message: error?.message || "Failed to upload PDF.",
+      });
+    } finally {
+      setIsUploadingPdf(false);
+    }
+  };
+
   const handleCopyMessage = async (message, messageKey) => {
     try {
       await navigator.clipboard.writeText(String(message.content ?? ""));
@@ -858,6 +923,36 @@ const ChatPage = ({ params }) => {
                 </button>
               )}
               <div className="w-full rounded-[26px] border border-neutral-200/90 bg-white dark:border-white/10 dark:bg-[#2a2b2f] px-3.5 pt-3 pb-2.5 mb-3 md:mb-0 shadow-[0_2px_12px_rgba(0,0,0,0.06)] dark:shadow-[0_2px_16px_rgba(0,0,0,0.28)] focus-within:border-neutral-300 dark:focus-within:border-white/20 transition-colors">
+                {uploadStatus && (
+                  <div
+                    className={`mb-2 flex items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-xs ${
+                      uploadStatus.type === "error"
+                        ? "bg-red-500/10 text-red-600 dark:text-red-400"
+                        : uploadStatus.type === "success"
+                          ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+                          : "bg-neutral-100 text-neutral-600 dark:bg-white/10 dark:text-white/75"
+                    }`}
+                  >
+                    <span className="truncate">{uploadStatus.message}</span>
+                    {uploadStatus.type !== "loading" && (
+                      <button
+                        type="button"
+                        onClick={() => setUploadStatus(null)}
+                        aria-label="Dismiss upload status"
+                        className="shrink-0 opacity-70 hover:opacity-100"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                )}
+                <input
+                  ref={pdfInputRef}
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  onChange={handlePdfUpload}
+                  className="hidden"
+                />
                 <textarea
                   ref={textareaRef}
                   rows={1}
@@ -883,9 +978,10 @@ const ChatPage = ({ params }) => {
                 <div className="flex items-center justify-between pt-1">
                   <button
                     type="button"
-                    onClick={handelCommingSoon}
-                    aria-label="Add attachment"
-                    className="w-9 h-9 rounded-full flex items-center justify-center bg-neutral-100 text-neutral-800 hover:bg-neutral-200/80 dark:bg-white/10 dark:text-white/90 dark:hover:bg-white/15 transition-colors shrink-0"
+                    onClick={handleTriggerPdfUpload}
+                    disabled={isUploadingPdf}
+                    aria-label="Upload PDF"
+                    className="w-9 h-9 rounded-full flex items-center justify-center bg-neutral-100 text-neutral-800 hover:bg-neutral-200/80 disabled:opacity-50 dark:bg-white/10 dark:text-white/90 dark:hover:bg-white/15 transition-colors shrink-0"
                   >
                     <FiPlus className="text-lg" />
                   </button>
