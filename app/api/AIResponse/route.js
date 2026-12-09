@@ -22,6 +22,12 @@ import {
   compactOverflowIfNeeded,
   truncateMiddle,
 } from "@/lib/chatContext";
+import {
+  extractCitationsFromChunks,
+  formatRetrievedChunks,
+  getRagServerUrl,
+  retrieveDocumentContext,
+} from "@/lib/ragClient";
 
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
@@ -252,7 +258,71 @@ export async function POST(request) {
         const thinkFilter = createThinkTagFilter();
 
         try {
-          // 1. Context preparation
+          // 1. Retrieve relevant document context if available
+          const hasDocInChat =
+            userAttachments.length > 0 ||
+            (DbChat.messages || []).some(
+              (m) => Array.isArray(m.attachments) && m.attachments.length > 0,
+            );
+          const retrievalQuery = isContinuation
+            ? [...(DbChat.messages || [])]
+                .reverse()
+                .find((m) => m.role === "user")?.content || ""
+            : userContent;
+
+          let retrievedContext = "";
+          let collectedCitations = [];
+
+          if (getRagServerUrl() && retrievalQuery) {
+            if (hasDocInChat) {
+              startStep(
+                "retrieval",
+                "Searching documents",
+                "Retrieving relevant PDF excerpts",
+              );
+            }
+
+            const ragResult = await retrieveDocumentContext({
+              query: retrievalQuery,
+              chatId,
+              topK: 5,
+              signal: abortController.signal,
+            });
+
+            if (ragResult.hasContext && ragResult.chunks.length > 0) {
+              retrievedContext = formatRetrievedChunks(ragResult.chunks);
+              collectedCitations = extractCitationsFromChunks(ragResult.chunks);
+
+              if (!hasDocInChat) {
+                startStep(
+                  "retrieval",
+                  "Searching documents",
+                  "Retrieving relevant PDF excerpts",
+                );
+              }
+              completeStep(
+                "retrieval",
+                `Found ${collectedCitations.length} document reference${
+                  collectedCitations.length === 1 ? "" : "s"
+                }`,
+              );
+              sendEvent("citations", { citations: collectedCitations });
+            } else if (hasDocInChat) {
+              completeStep(
+                "retrieval",
+                ragResult.error
+                  ? "Document lookup unavailable"
+                  : "No matching document excerpts",
+              );
+            }
+          }
+
+          if (abortController.signal.aborted) {
+            closeStream();
+            return;
+          }
+
+          // 2. Context preparation
           startStep(
             "context",
             "Reading context",
@@ -267,7 +337,11 @@ export async function POST(request) {
           const promptForThread = isContinuation
             ? "Continue seamlessly from the exact point where your previous response stopped. Do not repeat earlier text, code, or headings. Output only the remaining continuation."
             : `${attachmentNote}${userContent}`;
-          const inputThread = buildTokenEfficientThread(DbChat, promptForThread);
+          const inputThread = buildTokenEfficientThread(
+            DbChat,
+            promptForThread,
+            retrievedContext,
+          );
           completeStep(
             "context",
             DbChat.contextSummary
@@ -280,31 +354,13 @@ export async function POST(request) {
             return;
           }
 
-          // 2. Start streaming model response
+          // 3. Start streaming model response
           startStep("thinking", "Thinking", "Analyzing your request");
-          const collectedCitations = [];
-          const citationKeys = new Set();
-          const mergeCitations = (incoming) => {
-            if (!Array.isArray(incoming) || incoming.length === 0) return;
-            let added = false;
-            for (const item of incoming) {
-              const key = `${item.fileName}::${item.pageNumber ?? "na"}::${item.linesFrom ?? "na"}-${item.linesTo ?? "na"}`;
-              if (citationKeys.has(key)) continue;
-              citationKeys.add(key);
-              collectedCitations.push(item);
-              added = true;
-            }
-            if (added) {
-              sendEvent("citations", { citations: [...collectedCitations] });
-            }
-          };
-
           const streamedResult = await runAgentStreamWithFallback(
             chatAgent,
             inputThread,
             {
               signal: abortController.signal,
-              context: { chatId, onCitations: mergeCitations },
             },
           );
 

@@ -2,6 +2,8 @@ import { Chat } from "@/models/chat.schema";
 import connectDB from "@/lib/connectdb";
 import { NextResponse } from "next/server";
 
+export const dynamic = "force-dynamic";
+
 export async function GET(request) {
   try {
     await connectDB();
@@ -15,7 +17,7 @@ export async function GET(request) {
       );
     }
 
-    const chat = await Chat.findById(chatId);
+    const chat = await Chat.findById(chatId).lean();
     const chatName = chat?.chatName || "New Chat";
 
     if (!chat) {

@@ -142,4 +142,15 @@ const ChatSchema = new mongoose.Schema(
 ChatSchema.index({ userId: 1, chatName: 1 });
 ChatSchema.index({ userId: 1, createdAt: -1 });
 
+const existingChatModel = mongoose.models.Chat;
+const messagesSubSchema = existingChatModel?.schema?.path("messages")?.schema;
+const hasUpdatedPaths = Boolean(
+  messagesSubSchema?.path("attachments") &&
+    messagesSubSchema?.path("citations"),
+);
+
+if (existingChatModel && !hasUpdatedPaths) {
+  mongoose.deleteModel("Chat");
+}
+
 export const Chat = mongoose.models.Chat || mongoose.model("Chat", ChatSchema);

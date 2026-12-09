@@ -150,7 +150,9 @@ const ChatPage = ({ params }) => {
 
       try {
         setLoading(true);
-        const response = await fetch(`/api/chat/messages?chatId=${chatId}`);
+        const response = await fetch(`/api/chat/messages?chatId=${chatId}`, {
+          cache: "no-store",
+        });
 
         //if chat not found, create new chat and redirect to this chat
         if (response.status === 404) {
@@ -919,6 +921,11 @@ const ChatPage = ({ params }) => {
           onToggle={() => setIsSidebarCollapsed((prev) => !prev)}
           chatId={chatId}
           titleChanged={titleChanged}
+          onChatRenamed={(renamedChatId, nextName) => {
+            if (renamedChatId === chatId) {
+              setchatName(nextName);
+            }
+          }}
         />
 
         <section className="relative flex-1 flex flex-col overflow-hidden">
