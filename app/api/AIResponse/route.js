@@ -26,11 +26,18 @@ import {
 export const maxDuration = 300;
 export const dynamic = "force-dynamic";
 
+const attachmentSchema = z.object({
+  name: z.string().trim().min(1),
+  size: z.number().nonnegative().optional(),
+  type: z.string().optional(),
+});
+
 const aiRequestSchema = z.object({
   chatId: z.string().trim().min(1, "chatId is required"),
   continueMessage: z.boolean().optional(),
   userMessage: z.object({
     content: z.string().trim().min(1, "User message content is required"),
+    attachments: z.array(attachmentSchema).optional(),
   }),
 });
 
@@ -118,6 +125,9 @@ export async function POST(request) {
 
     const { chatId, userMessage, continueMessage } = parsed.data;
     const userContent = userMessage.content;
+    const userAttachments = Array.isArray(userMessage.attachments)
+      ? userMessage.attachments
+      : [];
 
     await connectDB();
 
@@ -250,9 +260,13 @@ export async function POST(request) {
               ? "Loading summary and recent messages"
               : "Loading recent messages",
           );
+          const attachmentNote =
+            !isContinuation && userAttachments.length > 0
+              ? `[User attached PDF${userAttachments.length > 1 ? "s" : ""}: ${userAttachments.map((a) => a.name).join(", ")}]\n\n`
+              : "";
           const promptForThread = isContinuation
             ? "Continue seamlessly from the exact point where your previous response stopped. Do not repeat earlier text, code, or headings. Output only the remaining continuation."
-            : userContent;
+            : `${attachmentNote}${userContent}`;
           const inputThread = buildTokenEfficientThread(DbChat, promptForThread);
           completeStep(
             "context",
@@ -268,12 +282,29 @@ export async function POST(request) {
 
           // 2. Start streaming model response
           startStep("thinking", "Thinking", "Analyzing your request");
+          const collectedCitations = [];
+          const citationKeys = new Set();
+          const mergeCitations = (incoming) => {
+            if (!Array.isArray(incoming) || incoming.length === 0) return;
+            let added = false;
+            for (const item of incoming) {
+              const key = `${item.fileName}::${item.pageNumber ?? "na"}::${item.linesFrom ?? "na"}-${item.linesTo ?? "na"}`;
+              if (citationKeys.has(key)) continue;
+              citationKeys.add(key);
+              collectedCitations.push(item);
+              added = true;
+            }
+            if (added) {
+              sendEvent("citations", { citations: [...collectedCitations] });
+            }
+          };
+
           const streamedResult = await runAgentStreamWithFallback(
             chatAgent,
             inputThread,
             {
               signal: abortController.signal,
-              context: { chatId },
+              context: { chatId, onCitations: mergeCitations },
             },
           );
 
@@ -405,12 +436,17 @@ export async function POST(request) {
                   ...workSteps,
                 ];
               } else {
-                DbChat.messages.push({ role: "user", content: userContent });
+                DbChat.messages.push({
+                  role: "user",
+                  content: userContent,
+                  attachments: userAttachments,
+                });
                 DbChat.messages.push({
                   role: "assistant",
                   content: partialText,
                   workDurationMs: totalDurationMs,
                   workSteps,
+                  citations: collectedCitations,
                   isIncomplete: false,
                 });
               }
@@ -447,6 +483,7 @@ export async function POST(request) {
 
           let finalTotalDurationMs = totalDurationMs;
           let finalWorkSteps = workSteps;
+          let finalCitations = collectedCitations;
 
           if (isContinuation && lastSavedMessage) {
             const strippedPrev = stripContinuePrompt(lastSavedMessage.content);
@@ -473,10 +510,24 @@ export async function POST(request) {
               ...(lastSavedMessage.workSteps || []),
               ...workSteps,
             ];
+            if (collectedCitations.length > 0) {
+              const existing = Array.isArray(lastSavedMessage.citations)
+                ? lastSavedMessage.citations
+                : [];
+              const mergedMap = new Map();
+              for (const item of [...existing, ...collectedCitations]) {
+                const key = `${item.fileName}::${item.pageNumber ?? "na"}::${item.linesFrom ?? "na"}-${item.linesTo ?? "na"}`;
+                if (!mergedMap.has(key)) mergedMap.set(key, item);
+              }
+              lastSavedMessage.citations = Array.from(mergedMap.values());
+            }
             lastSavedMessage.isIncomplete = needsContinue;
 
             finalTotalDurationMs = lastSavedMessage.workDurationMs;
             finalWorkSteps = lastSavedMessage.workSteps;
+            finalCitations = Array.isArray(lastSavedMessage.citations)
+              ? lastSavedMessage.citations
+              : [];
           } else {
             if (lastSavedMessage?.isIncomplete) {
               lastSavedMessage.isIncomplete = false;
@@ -496,6 +547,7 @@ export async function POST(request) {
             DbChat.messages.push({
               role: "user",
               content: userContent,
+              attachments: userAttachments,
             });
 
             DbChat.messages.push({
@@ -503,6 +555,7 @@ export async function POST(request) {
               content: assistantMessage,
               workDurationMs: totalDurationMs,
               workSteps,
+              citations: collectedCitations,
               isIncomplete: needsContinue,
             });
           }
@@ -518,6 +571,7 @@ export async function POST(request) {
             chatId,
             totalDurationMs: finalTotalDurationMs,
             workSteps: finalWorkSteps,
+            citations: finalCitations,
             truncated,
             needsContinue,
             continued: isContinuation,

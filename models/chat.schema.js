@@ -27,6 +27,58 @@ const WorkStepSchema = new mongoose.Schema(
   { _id: false },
 );
 
+const AttachmentSchema = new mongoose.Schema(
+  {
+    name: {
+      type: String,
+      required: true,
+    },
+    size: {
+      type: Number,
+      default: 0,
+    },
+    type: {
+      type: String,
+      default: "application/pdf",
+    },
+  },
+  { _id: false },
+);
+
+const CitationSchema = new mongoose.Schema(
+  {
+    id: {
+      type: String,
+      default: "",
+    },
+    fileName: {
+      type: String,
+      required: true,
+    },
+    pageNumber: {
+      type: Number,
+      default: null,
+    },
+    totalPages: {
+      type: Number,
+      default: null,
+    },
+    linesFrom: {
+      type: Number,
+      default: null,
+    },
+    linesTo: {
+      type: Number,
+      default: null,
+    },
+    snippet: {
+      type: String,
+      default: "",
+    },
+  },
+  { _id: false },
+);
+
 const ChatSchema = new mongoose.Schema(
   {
     userId: {
@@ -63,6 +115,14 @@ const ChatSchema = new mongoose.Schema(
         },
         workSteps: {
           type: [WorkStepSchema],
+          default: [],
+        },
+        attachments: {
+          type: [AttachmentSchema],
+          default: [],
+        },
+        citations: {
+          type: [CitationSchema],
           default: [],
         },
         isIncomplete: {

@@ -3,6 +3,8 @@ import * as React from "react";
 import Sidebar from "@/components/Sidebar";
 import MarkdownMessage from "@/components/MarkdownMessage";
 import WorkStepsTimeline from "@/components/WorkStepsTimeline";
+import DocumentAttachmentCard from "@/components/DocumentAttachmentCard";
+import DocumentCitations from "@/components/DocumentCitations";
 import { useState, useEffect, useRef, useCallback } from "react";
 import {
   FiChevronDown,
@@ -55,12 +57,12 @@ const ChatPage = ({ params }) => {
   const [isNearBottom, setIsNearBottom] = useState(true);
   const [copiedMessageKey, setCopiedMessageKey] = useState(null);
   const [isStreaming, setIsStreaming] = useState(false);
-  const [isUploadingPdf, setIsUploadingPdf] = useState(false);
-  const [uploadStatus, setUploadStatus] = useState(null);
+  const [pendingAttachment, setPendingAttachment] = useState(null);
   const copiedTimerRef = useRef(null);
   const messagesContainerRef = useRef(null);
   const textareaRef = useRef(null);
   const pdfInputRef = useRef(null);
+  const activeUploadRef = useRef(null);
   const titleRequestedForChatRef = useRef(null);
   const abortControllerRef = useRef(null);
   const streamStartTimeRef = useRef(0);
@@ -277,8 +279,11 @@ const ChatPage = ({ params }) => {
   }, [input]);
 
   useEffect(() => {
+    setPendingAttachment(null);
     return () => {
       abortControllerRef.current?.abort();
+      activeUploadRef.current?.controller?.abort();
+      activeUploadRef.current = null;
     };
   }, [chatId]);
 
@@ -363,15 +368,33 @@ const ChatPage = ({ params }) => {
   const handelSend = async () => {
     const trimmedInput = input.trim();
     if (!trimmedInput || isStreaming) return;
+    if (pendingAttachment?.status === "error") return;
 
     const lastMessage = messages[messages.length - 1];
     const isContinueTurn =
       trimmedInput.toLowerCase() === "continue" &&
       Boolean(lastMessage?.role === "assistant" && lastMessage?.isIncomplete);
 
+    const attachedForTurn =
+      !isContinueTurn && pendingAttachment?.attachment
+        ? [pendingAttachment.attachment]
+        : [];
+    const inflightUpload =
+      !isContinueTurn && pendingAttachment?.status === "uploading"
+        ? activeUploadRef.current
+        : null;
+
+    if (!isContinueTurn && pendingAttachment) {
+      setPendingAttachment(null);
+      if (pendingAttachment.status !== "uploading") {
+        activeUploadRef.current = null;
+      }
+    }
+
     const userMessage = {
       role: "user",
       content: trimmedInput,
+      ...(attachedForTurn.length > 0 ? { attachments: attachedForTurn } : {}),
     };
 
     const targetAssistantId = isContinueTurn
@@ -423,14 +446,23 @@ const ChatPage = ({ params }) => {
         id: targetAssistantId,
         role: "assistant",
         content: "",
+        citations: [],
         workSteps: [
-          {
-            id: "preparing",
-            label: "Thinking",
-            detail: "Connecting to assistant",
-            status: "running",
-            durationMs: 0,
-          },
+          inflightUpload
+            ? {
+                id: "uploading-pdf",
+                label: "Processing document",
+                detail: `Indexing ${attachedForTurn[0]?.name || "PDF"}`,
+                status: "running",
+                durationMs: 0,
+              }
+            : {
+                id: "preparing",
+                label: "Thinking",
+                detail: "Connecting to assistant",
+                status: "running",
+                durationMs: 0,
+              },
         ],
         workDurationMs: 0,
         isIncomplete: false,
@@ -467,6 +499,29 @@ const ChatPage = ({ params }) => {
     };
 
     try {
+      if (inflightUpload?.promise) {
+        const uploadResult = await inflightUpload.promise;
+        if (controller.signal.aborted) {
+          const abortErr = new Error("Aborted");
+          abortErr.name = "AbortError";
+          throw abortErr;
+        }
+        if (activeUploadRef.current?.id === inflightUpload.id) {
+          activeUploadRef.current = null;
+        }
+        if (!uploadResult?.ok) {
+          throw new Error(
+            uploadResult?.error || "Failed to process attached PDF.",
+          );
+        }
+        updateAssistantMessage((msg) => ({
+          ...msg,
+          workSteps: (msg.workSteps || []).map((s) =>
+            s.id === "uploading-pdf" ? { ...s, status: "done" } : s,
+          ),
+        }));
+      }
+
       const response = await fetch("/api/AIResponse", {
         method: "POST",
         headers: {
@@ -618,6 +673,16 @@ const ChatPage = ({ params }) => {
             return;
           }
 
+          if (eventName === "citations") {
+            updateAssistantMessage((msg) => ({
+              ...msg,
+              citations: Array.isArray(data?.citations)
+                ? data.citations
+                : msg.citations,
+            }));
+            return;
+          }
+
           if (eventName === "stream:done") {
             flushPendingTokens();
             const needsContinue = Boolean(data.needsContinue);
@@ -633,6 +698,9 @@ const ChatPage = ({ params }) => {
               workSteps: Array.isArray(data.workSteps)
                 ? data.workSteps
                 : msg.workSteps,
+              citations: Array.isArray(data.citations)
+                ? data.citations
+                : msg.citations,
             }));
 
             if (needsContinue) {
@@ -718,8 +786,14 @@ const ChatPage = ({ params }) => {
   };
 
   const handleTriggerPdfUpload = () => {
-    if (isUploadingPdf) return;
+    if (isStreaming) return;
     pdfInputRef.current?.click();
+  };
+
+  const handleRemovePendingAttachment = () => {
+    activeUploadRef.current?.controller?.abort();
+    activeUploadRef.current = null;
+    setPendingAttachment(null);
   };
 
   const handlePdfUpload = async (event) => {
@@ -732,51 +806,83 @@ const ChatPage = ({ params }) => {
       file.name.toLowerCase().endsWith(".pdf");
 
     if (!isPdf) {
-      setUploadStatus({
-        type: "error",
-        message: "Please select a valid PDF file.",
+      setPendingAttachment({
+        id: `invalid-${Date.now()}`,
+        attachment: {
+          name: file.name,
+          size: file.size,
+          type: file.type || "",
+        },
+        status: "error",
+        errorMessage: "Only PDF files are supported",
       });
       return;
     }
+
+    activeUploadRef.current?.controller?.abort();
+
+    const uploadId = `upload-${Date.now()}`;
+    const uploadController = new AbortController();
+    const attachmentMeta = {
+      name: file.name,
+      size: file.size,
+      type: file.type || "application/pdf",
+    };
+
+    setPendingAttachment({
+      id: uploadId,
+      attachment: attachmentMeta,
+      status: "uploading",
+      errorMessage: "",
+    });
 
     const formData = new FormData();
     formData.append("file", file);
     formData.append("chatId", chatId);
 
-    setIsUploadingPdf(true);
-    setUploadStatus({
-      type: "loading",
-      message: `Uploading ${file.name}...`,
-    });
+    const uploadPromise = (async () => {
+      try {
+        const response = await fetch("/api/upload/pdf", {
+          method: "POST",
+          body: formData,
+          signal: uploadController.signal,
+        });
 
-    try {
-      const response = await fetch("/api/upload/pdf", {
-        method: "POST",
-        body: formData,
-      });
+        const result = await response.json().catch(() => null);
 
-      const result = await response.json().catch(() => null);
-      console.log("RAG PDF upload response:", response.status, result);
+        if (!response.ok) {
+          throw new Error(
+            result?.error || `Upload failed (${response.status})`,
+          );
+        }
 
-      if (!response.ok) {
-        throw new Error(
-          result?.error || `Upload failed with status ${response.status}`,
+        setPendingAttachment((prev) =>
+          prev?.id === uploadId
+            ? { ...prev, status: "ready", errorMessage: "" }
+            : prev,
         );
+        return { ok: true, result };
+      } catch (error) {
+        if (error?.name === "AbortError") {
+          return { ok: false, aborted: true };
+        }
+        const message = error?.message || "Failed to upload PDF";
+        setPendingAttachment((prev) =>
+          prev?.id === uploadId
+            ? { ...prev, status: "error", errorMessage: message }
+            : prev,
+        );
+        return { ok: false, error: message };
       }
+    })();
 
-      setUploadStatus({
-        type: "success",
-        message: result?.message || `Uploaded ${file.name}`,
-      });
-    } catch (error) {
-      console.error("Error uploading PDF:", error);
-      setUploadStatus({
-        type: "error",
-        message: error?.message || "Failed to upload PDF.",
-      });
-    } finally {
-      setIsUploadingPdf(false);
-    }
+    activeUploadRef.current = {
+      id: uploadId,
+      promise: uploadPromise,
+      controller: uploadController,
+    };
+
+    await uploadPromise;
   };
 
   const handleCopyMessage = async (message, messageKey) => {
@@ -842,7 +948,22 @@ const ChatPage = ({ params }) => {
                   const messageKey = `${message.role}-${index}`;
 
                   return message.role === "user" ? (
-                    <div key={index} className="flex w-full justify-end">
+                    <div
+                      key={index}
+                      className="flex w-full flex-col items-end gap-1.5"
+                    >
+                      {Array.isArray(message.attachments) &&
+                      message.attachments.length > 0 ? (
+                        <div className="flex max-w-[85%] flex-wrap justify-end gap-2 sm:max-w-[75%]">
+                          {message.attachments.map((att, attIdx) => (
+                            <DocumentAttachmentCard
+                              key={`${att.name}-${attIdx}`}
+                              attachment={att}
+                              variant="message"
+                            />
+                          ))}
+                        </div>
+                      ) : null}
                       <div className="group relative max-w-[85%] sm:max-w-[75%] rounded-2xl rounded-tr-sm border border-neutral-200 bg-neutral-100 dark:border-white/10 dark:bg-white/8 px-4 py-2.5 shadow-xs transition-colors">
                         <button
                           type="button"
@@ -892,6 +1013,11 @@ const ChatPage = ({ params }) => {
                             <MarkdownMessage content={message.content} />
                           </div>
                         ) : null}
+                        {!message.isStreaming &&
+                        Array.isArray(message.citations) &&
+                        message.citations.length > 0 ? (
+                          <DocumentCitations citations={message.citations} />
+                        ) : null}
                         {message.isStreaming && message.isContinuing ? (
                           <div className="mt-2 inline-flex items-center gap-2 text-xs text-neutral-500 dark:text-white/55">
                             <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-ping" />
@@ -923,29 +1049,17 @@ const ChatPage = ({ params }) => {
                 </button>
               )}
               <div className="w-full rounded-[26px] border border-neutral-200/90 bg-white dark:border-white/10 dark:bg-[#2a2b2f] px-3.5 pt-3 pb-2.5 mb-3 md:mb-0 shadow-[0_2px_12px_rgba(0,0,0,0.06)] dark:shadow-[0_2px_16px_rgba(0,0,0,0.28)] focus-within:border-neutral-300 dark:focus-within:border-white/20 transition-colors">
-                {uploadStatus && (
-                  <div
-                    className={`mb-2 flex items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-xs ${
-                      uploadStatus.type === "error"
-                        ? "bg-red-500/10 text-red-600 dark:text-red-400"
-                        : uploadStatus.type === "success"
-                          ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
-                          : "bg-neutral-100 text-neutral-600 dark:bg-white/10 dark:text-white/75"
-                    }`}
-                  >
-                    <span className="truncate">{uploadStatus.message}</span>
-                    {uploadStatus.type !== "loading" && (
-                      <button
-                        type="button"
-                        onClick={() => setUploadStatus(null)}
-                        aria-label="Dismiss upload status"
-                        className="shrink-0 opacity-70 hover:opacity-100"
-                      >
-                        ✕
-                      </button>
-                    )}
+                {pendingAttachment ? (
+                  <div className="mb-2.5 flex justify-end">
+                    <DocumentAttachmentCard
+                      attachment={pendingAttachment.attachment}
+                      status={pendingAttachment.status}
+                      errorMessage={pendingAttachment.errorMessage}
+                      variant="composer"
+                      onRemove={handleRemovePendingAttachment}
+                    />
                   </div>
-                )}
+                ) : null}
                 <input
                   ref={pdfInputRef}
                   type="file"
@@ -957,7 +1071,11 @@ const ChatPage = ({ params }) => {
                   ref={textareaRef}
                   rows={1}
                   className="w-full bg-transparent border-none outline-none resize-none max-h-40 overflow-y-auto px-1.5 pt-0.5 pb-2 text-[15px] leading-6 text-neutral-900 placeholder:text-neutral-500 dark:text-white/95 dark:placeholder:text-white/50 [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-neutral-300 dark:[&::-webkit-scrollbar-thumb]:bg-neutral-600"
-                  placeholder="Ask anything"
+                  placeholder={
+                    pendingAttachment?.attachment?.name
+                      ? `Ask about ${pendingAttachment.attachment.name}...`
+                      : "Ask anything"
+                  }
                   value={input}
                   onChange={(e) => setinput(e.target.value)}
                   onFocus={() => setIsInputFocused(true)}
@@ -969,7 +1087,11 @@ const ChatPage = ({ params }) => {
                       !e.nativeEvent.isComposing
                     ) {
                       e.preventDefault();
-                      if (input.trim() && !isStreaming) {
+                      if (
+                        input.trim() &&
+                        !isStreaming &&
+                        pendingAttachment?.status !== "error"
+                      ) {
                         handelSend();
                       }
                     }
@@ -979,7 +1101,7 @@ const ChatPage = ({ params }) => {
                   <button
                     type="button"
                     onClick={handleTriggerPdfUpload}
-                    disabled={isUploadingPdf}
+                    disabled={isStreaming}
                     aria-label="Upload PDF"
                     className="w-9 h-9 rounded-full flex items-center justify-center bg-neutral-100 text-neutral-800 hover:bg-neutral-200/80 disabled:opacity-50 dark:bg-white/10 dark:text-white/90 dark:hover:bg-white/15 transition-colors shrink-0"
                   >
@@ -1008,8 +1130,9 @@ const ChatPage = ({ params }) => {
                         <button
                           type="button"
                           onClick={handelSend}
+                          disabled={pendingAttachment?.status === "error"}
                           aria-label="Send message"
-                          className="w-9 h-9 rounded-full flex items-center justify-center bg-neutral-900 text-white hover:bg-neutral-800 dark:bg-white dark:text-neutral-900 dark:hover:bg-white/90 transition-colors shrink-0"
+                          className="w-9 h-9 rounded-full flex items-center justify-center bg-neutral-900 text-white hover:bg-neutral-800 disabled:opacity-40 disabled:cursor-not-allowed dark:bg-white dark:text-neutral-900 dark:hover:bg-white/90 transition-colors shrink-0"
                         >
                           <FiArrowUp className="text-lg" />
                         </button>

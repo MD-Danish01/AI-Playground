@@ -29,6 +29,8 @@ export async function GET(request) {
       content: msg.content,
       workDurationMs: msg.workDurationMs || 0,
       workSteps: Array.isArray(msg.workSteps) ? msg.workSteps : [],
+      attachments: Array.isArray(msg.attachments) ? msg.attachments : [],
+      citations: Array.isArray(msg.citations) ? msg.citations : [],
       isIncomplete: Boolean(msg.isIncomplete),
     }));
 
