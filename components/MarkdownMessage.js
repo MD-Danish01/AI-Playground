@@ -1,20 +1,32 @@
 "use client";
 
-import { isValidElement } from "react";
+import {
+  createContext,
+  isValidElement,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import ReactMarkdown from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
+import { FiCheck, FiCopy } from "react-icons/fi";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { vscDarkPlus } from "react-syntax-highlighter/dist/esm/styles/prism";
+import MermaidDiagram, { looksLikeMermaid } from "@/components/MermaidDiagram";
+
+const MarkdownStreamingContext = createContext(false);
+const MERMAID_LANGUAGES = new Set(["mermaid", "mmd", "mermaidjs"]);
 
 function normalizeMathDelimiters(content) {
   if (!content) return "";
 
   return content
-    .split(/(```[\s\S]*?```|`[^`\n]+`)/g)
+    .split(/(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]+`)/g)
     .map((part, index) => {
       if (index % 2 === 1) return part;
 
@@ -33,20 +45,71 @@ function normalizeMathDelimiters(content) {
 }
 
 function CodeBlock({ children }) {
+  const isStreaming = useContext(MarkdownStreamingContext);
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
   const codeElement = isValidElement(children) ? children : null;
   const className = codeElement?.props?.className || "";
   const language = /language-([\w-]+)/.exec(className)?.[1];
+  const normalizedLang = language ? language.toLowerCase() : "";
   const rawCode = String(
     codeElement ? codeElement.props.children ?? "" : children ?? "",
   ).replace(/\n$/, "");
 
+  const isMermaid =
+    MERMAID_LANGUAGES.has(normalizedLang) ||
+    ((!normalizedLang || normalizedLang === "text") &&
+      looksLikeMermaid(rawCode));
+
+  if (isMermaid) {
+    return <MermaidDiagram code={rawCode} isStreaming={isStreaming} />;
+  }
+
+  const handleCopyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(rawCode);
+      setCopied(true);
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+      }, 1500);
+    } catch (error) {
+      console.error("Failed to copy code:", error);
+    }
+  };
+
   return (
     <div className="my-2.5 overflow-hidden rounded-xl border border-neutral-200 dark:border-white/10 bg-[#1e1e1e] shadow-sm">
-      {language && (
-        <div className="border-b border-white/10 bg-[#252526] px-3.5 py-1.5 text-[11px] font-medium uppercase tracking-[0.14em] text-neutral-300">
-          {language}
-        </div>
-      )}
+      <div className="flex items-center justify-between border-b border-white/10 bg-[#252526] px-3.5 py-1.5">
+        <span className="text-[11px] font-medium uppercase tracking-[0.14em] text-neutral-300">
+          {language || "code"}
+        </span>
+        <button
+          type="button"
+          onClick={handleCopyCode}
+          aria-label="Copy code"
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-neutral-300 hover:bg-white/10 hover:text-white transition-colors"
+        >
+          {copied ? (
+            <>
+              <FiCheck className="h-3 w-3 text-emerald-400" />
+              <span className="text-emerald-400">Copied</span>
+            </>
+          ) : (
+            <>
+              <FiCopy className="h-3 w-3" />
+              <span>Copy</span>
+            </>
+          )}
+        </button>
+      </div>
       <SyntaxHighlighter
         language={language || "text"}
         style={vscDarkPlus}
@@ -70,12 +133,13 @@ function CodeBlock({ children }) {
   );
 }
 
-export default function MarkdownMessage({ content }) {
+export default function MarkdownMessage({ content, isStreaming = false }) {
   return (
-    <ReactMarkdown
-      remarkPlugins={[remarkBreaks, remarkGfm, remarkMath]}
-      rehypePlugins={[rehypeKatex]}
-      components={{
+    <MarkdownStreamingContext.Provider value={isStreaming}>
+      <ReactMarkdown
+        remarkPlugins={[remarkBreaks, remarkGfm, remarkMath]}
+        rehypePlugins={[rehypeKatex]}
+        components={{
         p: ({ children }) => (
           <p className="mb-2.5 last:mb-0 text-[14.5px] leading-6 text-neutral-800 dark:text-white/90">
             {children}
@@ -177,9 +241,10 @@ export default function MarkdownMessage({ content }) {
             {children}
           </a>
         ),
-      }}
-    >
-      {normalizeMathDelimiters(content)}
-    </ReactMarkdown>
+        }}
+      >
+        {normalizeMathDelimiters(content)}
+      </ReactMarkdown>
+    </MarkdownStreamingContext.Provider>
   );
 }

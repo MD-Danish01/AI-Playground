@@ -1017,7 +1017,10 @@ const ChatPage = ({ params }) => {
                         />
                         {message.content ? (
                           <div className="pr-8 text-[14.5px] leading-6 text-neutral-800 dark:text-white/92">
-                            <MarkdownMessage content={message.content} />
+                            <MarkdownMessage
+                              content={message.content}
+                              isStreaming={Boolean(message.isStreaming)}
+                            />
                           </div>
                         ) : null}
                         {!message.isStreaming &&
