@@ -258,11 +258,13 @@ export async function POST(request) {
         const thinkFilter = createThinkTagFilter();
 
         try {
-          // 1. Retrieve relevant document context if available
+          // 1. Retrieve relevant document context only when this chat has uploaded documents
           const hasDocInChat =
             userAttachments.length > 0 ||
             (DbChat.messages || []).some(
-              (m) => Array.isArray(m.attachments) && m.attachments.length > 0,
+              (m) =>
+                (Array.isArray(m.attachments) && m.attachments.length > 0) ||
+                (Array.isArray(m.citations) && m.citations.length > 0),
             );
           const retrievalQuery = isContinuation
             ? [...(DbChat.messages || [])]
@@ -273,14 +275,12 @@ export async function POST(request) {
           let retrievedContext = "";
           let collectedCitations = [];
 
-          if (getRagServerUrl() && retrievalQuery) {
-            if (hasDocInChat) {
-              startStep(
-                "retrieval",
-                "Searching documents",
-                "Retrieving relevant PDF excerpts",
-              );
-            }
+          if (hasDocInChat && getRagServerUrl() && retrievalQuery) {
+            startStep(
+              "retrieval",
+              "Searching documents",
+              "Retrieving relevant PDF excerpts",
+            );
 
             const ragResult = await retrieveDocumentContext({
               query: retrievalQuery,
@@ -293,13 +293,6 @@ export async function POST(request) {
               retrievedContext = formatRetrievedChunks(ragResult.chunks);
               collectedCitations = extractCitationsFromChunks(ragResult.chunks);
 
-              if (!hasDocInChat) {
-                startStep(
-                  "retrieval",
-                  "Searching documents",
-                  "Retrieving relevant PDF excerpts",
-                );
-              }
               completeStep(
                 "retrieval",
                 `Found ${collectedCitations.length} document reference${
@@ -307,7 +300,7 @@ export async function POST(request) {
                 }`,
               );
               sendEvent("citations", { citations: collectedCitations });
-            } else if (hasDocInChat) {
+            } else {
               completeStep(
                 "retrieval",
                 ragResult.error

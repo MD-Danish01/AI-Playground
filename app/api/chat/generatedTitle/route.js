@@ -2,7 +2,11 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { Chat } from "@/models/chat.schema";
 import connectDB from "@/lib/connectdb";
-import { runAgentWithFallback, titleAgent } from "@/lib/aiClient";
+import {
+  runAgentWithFallback,
+  stripThinkTags,
+  titleAgent,
+} from "@/lib/aiClient";
 
 const titleRequestSchema = z.object({
   chatId: z.string().trim().min(1, "chatId is required"),
@@ -16,28 +20,94 @@ const titleRequestSchema = z.object({
     .min(1, "messages are required"),
 });
 
+const FALLBACK_STOP_WORDS = new Set([
+  "a",
+  "about",
+  "an",
+  "and",
+  "are",
+  "as",
+  "at",
+  "be",
+  "build",
+  "by",
+  "can",
+  "could",
+  "create",
+  "do",
+  "does",
+  "explain",
+  "for",
+  "from",
+  "give",
+  "hello",
+  "help",
+  "hey",
+  "hi",
+  "how",
+  "i",
+  "in",
+  "is",
+  "it",
+  "make",
+  "me",
+  "my",
+  "need",
+  "of",
+  "on",
+  "or",
+  "please",
+  "show",
+  "tell",
+  "that",
+  "the",
+  "there",
+  "this",
+  "to",
+  "want",
+  "what",
+  "when",
+  "where",
+  "which",
+  "who",
+  "why",
+  "with",
+  "would",
+  "write",
+  "you",
+  "your",
+]);
+
 function buildFallbackTitle(text) {
   const words = String(text || "")
     .replace(/[^\w\s-]/g, " ")
     .trim()
     .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 4);
+    .filter(Boolean);
 
-  if (words.length === 0) return "General Discussion";
-  return words
+  const keywords = words.filter(
+    (w) => !FALLBACK_STOP_WORDS.has(w.toLowerCase()),
+  );
+  const selected = keywords.slice(0, 4);
+
+  if (selected.length === 0) return "General Discussion";
+  return selected
     .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
     .join(" ");
 }
 
 function sanitizeTitle(rawTitle, fallbackInput) {
-  const cleaned = String(rawTitle || "")
+  const withoutThink = stripThinkTags(rawTitle);
+  const cleaned = withoutThink
+    .replace(/\/no_think/gi, "")
     .replace(/["'`*_#]/g, "")
-    .replace(/^(title|the title|here is)\s*:\s*/i, "")
+    .replace(/^(title|the title|chat title|here is)\s*:\s*/i, "")
+    .replace(/^[\s.,:;!?-]+|[\s.,:;!?-]+$/g, "")
+    .replace(/\s+/g, " ")
     .trim();
 
   if (!cleaned) return buildFallbackTitle(fallbackInput);
-  return cleaned.split(/\s+/).slice(0, 4).join(" ");
+  return cleaned.split(/\s+/).slice(0, 5).join(" ");
 }
 
 export async function POST(request) {
@@ -92,9 +162,14 @@ export async function POST(request) {
       );
     }
 
+    const titlePrompt = [
+      "Summarize the topic of this conversation into a 2-5 word title.",
+      `User message: ${promptSnippet}`,
+    ].join("\n\n");
+
     let title;
     try {
-      const result = await runAgentWithFallback(titleAgent, promptSnippet);
+      const result = await runAgentWithFallback(titleAgent, titlePrompt);
       title = sanitizeTitle(result.finalOutput, promptSnippet);
     } catch (error) {
       // Never fail or consume retries on tight 1,000 output TPM limits for titles.
