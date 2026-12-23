@@ -18,6 +18,9 @@ import {
 } from "react-icons/fi";
 import { useRouter } from "next/navigation";
 
+const AUTO_CONTINUE_DELAY_MS = 3000;
+const MAX_AUTO_CONTINUES = 5;
+
 const ChatPage = ({ params }) => {
   const Id = React.use(params);
   const chatId = Id.chatId;
@@ -57,6 +60,7 @@ const ChatPage = ({ params }) => {
   const [isNearBottom, setIsNearBottom] = useState(true);
   const [copiedMessageKey, setCopiedMessageKey] = useState(null);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [isWaitingToContinue, setIsWaitingToContinue] = useState(false);
   const [pendingAttachment, setPendingAttachment] = useState(null);
   const copiedTimerRef = useRef(null);
   const messagesContainerRef = useRef(null);
@@ -66,6 +70,17 @@ const ChatPage = ({ params }) => {
   const titleRequestedForChatRef = useRef(null);
   const abortControllerRef = useRef(null);
   const streamStartTimeRef = useRef(0);
+  const autoContinueTimerRef = useRef(null);
+  const autoContinueCountRef = useRef(0);
+  const handelSendRef = useRef(null);
+
+  const cancelAutoContinue = useCallback(() => {
+    if (autoContinueTimerRef.current) {
+      window.clearTimeout(autoContinueTimerRef.current);
+      autoContinueTimerRef.current = null;
+    }
+    setIsWaitingToContinue(false);
+  }, []);
 
   const handelGenerateTitle = useCallback(
     async (firstUserMessage) => {
@@ -118,6 +133,7 @@ const ChatPage = ({ params }) => {
     if (
       !loading &&
       !isStreaming &&
+      !isWaitingToContinue &&
       titleRequestedForChatRef.current !== chatId &&
       (chatName === "New Chat" ||
         chatName === "General Discussion" ||
@@ -134,6 +150,7 @@ const ChatPage = ({ params }) => {
     chatName,
     handelGenerateTitle,
     isStreaming,
+    isWaitingToContinue,
     loading,
     messages,
   ]);
@@ -282,12 +299,14 @@ const ChatPage = ({ params }) => {
 
   useEffect(() => {
     setPendingAttachment(null);
+    autoContinueCountRef.current = 0;
     return () => {
+      cancelAutoContinue();
       abortControllerRef.current?.abort();
       activeUploadRef.current?.controller?.abort();
       activeUploadRef.current = null;
     };
-  }, [chatId]);
+  }, [chatId, cancelAutoContinue]);
 
   const consumeSseStream = async (reader, onEvent) => {
     const decoder = new TextDecoder();
@@ -338,6 +357,7 @@ const ChatPage = ({ params }) => {
   };
 
   const handleStopStreaming = () => {
+    cancelAutoContinue();
     abortControllerRef.current?.abort();
   };
 
@@ -368,6 +388,8 @@ const ChatPage = ({ params }) => {
   };
 
   const handelSend = async () => {
+    cancelAutoContinue();
+
     const trimmedInput = input.trim();
     if (!trimmedInput || isStreaming) return;
     if (pendingAttachment?.status === "error") return;
@@ -376,6 +398,10 @@ const ChatPage = ({ params }) => {
     const isContinueTurn =
       trimmedInput.toLowerCase() === "continue" &&
       Boolean(lastMessage?.role === "assistant" && lastMessage?.isIncomplete);
+
+    if (!isContinueTurn) {
+      autoContinueCountRef.current = 0;
+    }
 
     const attachedForTurn =
       !isContinueTurn && pendingAttachment?.attachment
@@ -439,10 +465,12 @@ const ChatPage = ({ params }) => {
       );
       setinput("");
 
-      // Bring the continuation point into view once, without auto-scrolling during streaming
-      window.requestAnimationFrame(() => {
-        scrollToBottom("smooth");
-      });
+      // Only scroll down on continue if the user is already near the bottom
+      if (isNearBottom) {
+        window.requestAnimationFrame(() => {
+          scrollToBottom("smooth");
+        });
+      }
     } else {
       const streamingPlaceholder = {
         id: targetAssistantId,
@@ -707,6 +735,14 @@ const ChatPage = ({ params }) => {
 
             if (needsContinue) {
               setinput("continue");
+              if (
+                !controller.signal.aborted &&
+                autoContinueCountRef.current < MAX_AUTO_CONTINUES
+              ) {
+                setIsWaitingToContinue(true);
+              }
+            } else {
+              autoContinueCountRef.current = 0;
             }
             window.requestAnimationFrame(updateIsNearBottom);
             return;
@@ -782,6 +818,28 @@ const ChatPage = ({ params }) => {
       setIsStreaming(false);
     }
   };
+
+  useEffect(() => {
+    handelSendRef.current = handelSend;
+  });
+
+  useEffect(() => {
+    if (!isWaitingToContinue || isStreaming) return;
+
+    autoContinueTimerRef.current = window.setTimeout(() => {
+      autoContinueTimerRef.current = null;
+      setIsWaitingToContinue(false);
+      autoContinueCountRef.current += 1;
+      handelSendRef.current?.();
+    }, AUTO_CONTINUE_DELAY_MS);
+
+    return () => {
+      if (autoContinueTimerRef.current) {
+        window.clearTimeout(autoContinueTimerRef.current);
+        autoContinueTimerRef.current = null;
+      }
+    };
+  }, [isWaitingToContinue, isStreaming, chatId]);
 
   const handelCommingSoon = () => {
     alert("This feature is coming soon!");
@@ -1033,6 +1091,13 @@ const ChatPage = ({ params }) => {
                             <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-ping" />
                             <span>Continuing response...</span>
                           </div>
+                        ) : isWaitingToContinue &&
+                          index === messages.length - 1 &&
+                          message.isIncomplete ? (
+                          <div className="mt-2 inline-flex items-center gap-2 text-xs text-neutral-500 dark:text-white/55">
+                            <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" />
+                            <span>Continuing shortly...</span>
+                          </div>
                         ) : null}
                       </div>
                     </div>
@@ -1087,7 +1152,10 @@ const ChatPage = ({ params }) => {
                       : "Ask anything"
                   }
                   value={input}
-                  onChange={(e) => setinput(e.target.value)}
+                  onChange={(e) => {
+                    if (isWaitingToContinue) cancelAutoContinue();
+                    setinput(e.target.value);
+                  }}
                   onFocus={() => setIsInputFocused(true)}
                   onBlur={() => setIsInputFocused(false)}
                   onKeyDown={(e) => {
@@ -1111,7 +1179,7 @@ const ChatPage = ({ params }) => {
                   <button
                     type="button"
                     onClick={handleTriggerPdfUpload}
-                    disabled={isStreaming}
+                    disabled={isStreaming || isWaitingToContinue}
                     aria-label="Upload PDF"
                     className="w-9 h-9 rounded-full flex items-center justify-center bg-neutral-100 text-neutral-800 hover:bg-neutral-200/80 disabled:opacity-50 dark:bg-white/10 dark:text-white/90 dark:hover:bg-white/15 transition-colors shrink-0"
                   >
@@ -1126,11 +1194,15 @@ const ChatPage = ({ params }) => {
                     >
                       <FiMic className="text-[19px]" />
                     </button>
-                    {isStreaming ? (
+                    {isStreaming || isWaitingToContinue ? (
                       <button
                         type="button"
                         onClick={handleStopStreaming}
-                        aria-label="Stop generating"
+                        aria-label={
+                          isWaitingToContinue
+                            ? "Cancel auto-continue"
+                            : "Stop generating"
+                        }
                         className="w-9 h-9 rounded-full flex items-center justify-center bg-neutral-900 text-white hover:bg-neutral-800 dark:bg-white dark:text-neutral-900 dark:hover:bg-white/90 transition-colors shrink-0"
                       >
                         <FiSquare className="text-xs fill-current" />
