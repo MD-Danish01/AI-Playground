@@ -5,16 +5,20 @@ import connectDB from "@/lib/connectdb";
 import {
   MAX_CHAT_OUTPUT_TOKENS,
   chatAgent,
+  continuationAgent,
   createThinkTagFilter,
   detectNeedsContinue,
   extractTokenUsage,
   finalizeAssistantOutput,
+  getLastTurnOutputTokens,
+  isMaxTurnsError,
   isRateLimitOrQuotaError,
   joinContinuationText,
   runAgentStreamWithFallback,
   runAgentWithFallback,
   stripContinuePrompt,
   summarizerAgent,
+  synthesisAgent,
   wasTruncatedByLength,
 } from "@/lib/aiClient";
 import {
@@ -82,7 +86,17 @@ function formatToolStepLabel(toolName) {
   return `Using ${toolName}`;
 }
 
-function formatToolStepDetail(toolName) {
+function parseToolArguments(rawArgs) {
+  if (!rawArgs) return null;
+  if (typeof rawArgs === "object") return rawArgs;
+  try {
+    return JSON.parse(rawArgs);
+  } catch {
+    return null;
+  }
+}
+
+function formatToolStepDetail(toolName, rawArgs) {
   const normalized = String(toolName || "").toLowerCase();
   if (
     normalized.includes("document") ||
@@ -90,6 +104,13 @@ function formatToolStepDetail(toolName) {
     normalized.includes("rag")
   ) {
     return "Retrieving relevant context from uploaded PDFs";
+  }
+  if (normalized.includes("search") || normalized.includes("web")) {
+    const parsedArgs = parseToolArguments(rawArgs);
+    if (parsedArgs?.query) {
+      return `Searching: "${parsedArgs.query}"`;
+    }
+    return "Searching the web";
   }
   return toolName ? `Running ${toolName}` : "Fetching information";
 }
@@ -349,18 +370,23 @@ export async function POST(request) {
 
           // 3. Start streaming model response
           startStep("thinking", "Thinking", "Analyzing your request");
+          const activeAgent = isContinuation ? continuationAgent : chatAgent;
           const streamedResult = await runAgentStreamWithFallback(
-            chatAgent,
+            activeAgent,
             inputThread,
             {
               signal: abortController.signal,
+              context: { searchCache: new Map(), searchCount: 0 },
+              maxTurns: isContinuation ? 1 : 3,
             },
           );
 
           let startedVisibleOutput = false;
           let startedFormatting = false;
           let toolCounter = 0;
-          let activeToolStepId = null;
+          const activeToolSteps = new Map();
+          const toolStepQueue = [];
+          const collectedToolOutputs = [];
           let streamFinishReason = null;
 
           const handleVisibleDelta = (visibleText) => {
@@ -394,71 +420,148 @@ export async function POST(request) {
             }
           };
 
-          for await (const event of streamedResult) {
-            if (abortController.signal.aborted) break;
+          let finalStreamResult = streamedResult;
 
-            if (event.type === "run_item_stream_event") {
-              if (event.name === "tool_called") {
-                completeStep("thinking");
-                toolCounter += 1;
-                const toolName =
-                  event.item?.rawItem?.name || event.item?.name || "";
-                activeToolStepId = `tool-${toolCounter}`;
-                startStep(
-                  activeToolStepId,
-                  formatToolStepLabel(toolName),
-                  formatToolStepDetail(toolName),
-                );
-              } else if (event.name === "tool_output" && activeToolStepId) {
-                completeStep(activeToolStepId);
-                activeToolStepId = null;
-                if (!startedVisibleOutput) {
+          const consumeStream = async (resultToConsume) => {
+            for await (const event of resultToConsume) {
+              if (abortController.signal.aborted) break;
+
+              if (event.type === "run_item_stream_event") {
+                if (event.name === "tool_called") {
+                  completeStep("thinking");
+                  toolCounter += 1;
+                  const rawItem = event.item?.rawItem;
+                  const toolName = rawItem?.name || event.item?.name || "";
+                  const toolArgs =
+                    rawItem?.arguments ?? event.item?.arguments ?? null;
+                  const callId = rawItem?.callId || rawItem?.id || null;
+                  const stepId = `tool-${toolCounter}`;
+                  if (callId) {
+                    activeToolSteps.set(callId, stepId);
+                  } else {
+                    toolStepQueue.push(stepId);
+                  }
                   startStep(
-                    "thinking",
-                    "Thinking",
-                    "Synthesizing retrieved results",
+                    stepId,
+                    formatToolStepLabel(toolName),
+                    formatToolStepDetail(toolName, toolArgs),
                   );
+                } else if (event.name === "tool_output") {
+                  const rawItem = event.item?.rawItem;
+                  const callId = rawItem?.callId || rawItem?.id || null;
+                  const toolOutputText =
+                    typeof event.item?.output === "string"
+                      ? event.item.output
+                      : typeof rawItem?.output === "string"
+                        ? rawItem.output
+                        : "";
+                  if (
+                    toolOutputText &&
+                    !toolOutputText.startsWith("Search limit reached")
+                  ) {
+                    collectedToolOutputs.push(toolOutputText);
+                  }
+                  let stepId = null;
+                  if (callId && activeToolSteps.has(callId)) {
+                    stepId = activeToolSteps.get(callId);
+                    activeToolSteps.delete(callId);
+                  } else if (toolStepQueue.length > 0) {
+                    stepId = toolStepQueue.shift();
+                  } else if (activeToolSteps.size > 0) {
+                    const firstKey = activeToolSteps.keys().next().value;
+                    stepId = activeToolSteps.get(firstKey);
+                    activeToolSteps.delete(firstKey);
+                  }
+                  if (stepId) {
+                    completeStep(stepId);
+                  }
+                  if (
+                    !startedVisibleOutput &&
+                    activeToolSteps.size === 0 &&
+                    toolStepQueue.length === 0
+                  ) {
+                    startStep(
+                      "thinking",
+                      "Thinking",
+                      "Synthesizing retrieved results",
+                    );
+                  }
+                } else if (
+                  event.name === "reasoning_item_created" &&
+                  !startedVisibleOutput
+                ) {
+                  startStep("thinking", "Thinking", "Reasoning step by step");
                 }
-              } else if (
-                event.name === "reasoning_item_created" &&
-                !startedVisibleOutput
+                continue;
+              }
+
+              if (event.type !== "raw_model_stream_event") continue;
+
+              const rawData = event.data;
+
+              if (rawData?.type === "model") {
+                const choice = rawData.event?.choices?.[0];
+                if (choice?.finish_reason) {
+                  streamFinishReason = choice.finish_reason;
+                }
+                const delta = choice?.delta;
+                const reasoningDelta =
+                  delta?.reasoning || delta?.reasoning_content || "";
+                if (reasoningDelta && !startedVisibleOutput) {
+                  startStep("thinking", "Thinking", "Reasoning through details");
+                  updateStep("thinking", "Reasoning through details");
+                }
+                continue;
+              }
+
+              if (
+                rawData?.type === "output_text_delta" &&
+                typeof rawData.delta === "string"
               ) {
-                startStep("thinking", "Thinking", "Reasoning step by step");
+                const { visible, reasoning } = thinkFilter.push(rawData.delta);
+                if (reasoning && !startedVisibleOutput) {
+                  startStep("thinking", "Thinking", "Reasoning through details");
+                  updateStep("thinking", "Reasoning through details");
+                }
+                if (visible) {
+                  handleVisibleDelta(visible);
+                }
               }
-              continue;
             }
+          };
 
-            if (event.type !== "raw_model_stream_event") continue;
-
-            const rawData = event.data;
-
-            if (rawData?.type === "model") {
-              const choice = rawData.event?.choices?.[0];
-              if (choice?.finish_reason) {
-                streamFinishReason = choice.finish_reason;
-              }
-              const delta = choice?.delta;
-              const reasoningDelta =
-                delta?.reasoning || delta?.reasoning_content || "";
-              if (reasoningDelta && !startedVisibleOutput) {
-                startStep("thinking", "Thinking", "Reasoning through details");
-                updateStep("thinking", "Reasoning through details");
-              }
-              continue;
-            }
-
+          try {
+            await consumeStream(streamedResult);
+          } catch (streamErr) {
             if (
-              rawData?.type === "output_text_delta" &&
-              typeof rawData.delta === "string"
+              !isContinuation &&
+              !startedVisibleOutput &&
+              isMaxTurnsError(streamErr) &&
+              collectedToolOutputs.length > 0 &&
+              !abortController.signal.aborted
             ) {
-              const { visible, reasoning } = thinkFilter.push(rawData.delta);
-              if (reasoning && !startedVisibleOutput) {
-                startStep("thinking", "Thinking", "Reasoning through details");
-                updateStep("thinking", "Reasoning through details");
-              }
-              if (visible) {
-                handleVisibleDelta(visible);
-              }
+              completeActiveSteps();
+              startStep(
+                "synthesis",
+                "Summarizing results",
+                "Writing answer from retrieved search results",
+              );
+              const synthesisPrompt = [
+                `User question: ${userContent}`,
+                "Retrieved web search results:",
+                collectedToolOutputs.join("\n\n===\n\n").slice(0, 2200),
+              ].join("\n\n");
+              finalStreamResult = await runAgentStreamWithFallback(
+                synthesisAgent,
+                synthesisPrompt,
+                {
+                  signal: abortController.signal,
+                  maxTurns: 1,
+                },
+              );
+              await consumeStream(finalStreamResult);
+            } else {
+              throw streamErr;
             }
           }
 
@@ -505,21 +608,23 @@ export async function POST(request) {
             return;
           }
 
-          await streamedResult.completed;
+          await finalStreamResult.completed;
 
           const baseOutput = rawVisibleText.trim()
             ? rawVisibleText
-            : stripThinkTags(streamedResult.finalOutput);
+            : stripThinkTags(finalStreamResult.finalOutput);
 
           if (!baseOutput.trim()) {
             throw new Error("No response content received from agent");
           }
 
-          const usage = extractTokenUsage(streamedResult);
+          const usage = extractTokenUsage(finalStreamResult);
+          const lastTurnOutputTokens =
+            getLastTurnOutputTokens(finalStreamResult);
           const truncated =
             streamFinishReason === "length" ||
-            wasTruncatedByLength(streamedResult) ||
-            usage.outputTokens >= MAX_CHAT_OUTPUT_TOKENS - 10;
+            wasTruncatedByLength(finalStreamResult) ||
+            lastTurnOutputTokens >= MAX_CHAT_OUTPUT_TOKENS - 10;
           const needsContinue = detectNeedsContinue(baseOutput, truncated);
           const cleanedOutput = needsContinue
             ? stripContinuePrompt(baseOutput)
@@ -646,7 +751,7 @@ export async function POST(request) {
           sendEvent("stream:error", {
             status: rateLimited ? 429 : 500,
             message: rateLimited
-              ? "Rate limit reache. Please wait a moment and try again."
+              ? "Rate limit reached. Please wait a moment and try again."
               : error?.message ||
                 "An error occurred while processing the request",
           });
