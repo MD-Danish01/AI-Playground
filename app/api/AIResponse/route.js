@@ -377,7 +377,7 @@ export async function POST(request) {
             {
               signal: abortController.signal,
               context: { searchCache: new Map(), searchCount: 0 },
-              maxTurns: isContinuation ? 1 : 3,
+              maxTurns: isContinuation ? 2 : 3,
             },
           );
 
@@ -556,7 +556,7 @@ export async function POST(request) {
                 synthesisPrompt,
                 {
                   signal: abortController.signal,
-                  maxTurns: 1,
+                  maxTurns: 2,
                 },
               );
               await consumeStream(finalStreamResult);
